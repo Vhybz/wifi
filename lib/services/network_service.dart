@@ -9,12 +9,14 @@ import 'package:multicast_dns/multicast_dns.dart';
 
 class DiscoveredDevice {
   final String ip;
+  final String? macAddress;
   final String? hostname;
   final List<int> openPorts;
   final String deviceType;
 
   DiscoveredDevice({
     required this.ip,
+    this.macAddress,
     this.hostname,
     this.openPorts = const [],
     this.deviceType = 'Unknown',
@@ -185,6 +187,7 @@ class NetworkService {
 
                 yield DiscoveredDevice(
                   ip: ip.address.address,
+                  macAddress: null, // mDNS doesn't directly provide MAC
                   hostname: cleanName,
                   deviceType: _guessDeviceType(ip.address.address, cleanName, []),
                 );
@@ -228,6 +231,7 @@ class NetworkService {
 
         return DiscoveredDevice(
           ip: ip,
+          macAddress: null, // Would require native ARP implementation
           hostname: hostname,
           openPorts: openPorts,
           deviceType: _guessDeviceType(ip, hostname, openPorts, serverHeader),
@@ -381,9 +385,9 @@ class NetworkService {
 
   Stream<DiscoveredDevice> _simulateWebScan(String subnet) async* {
     final mocks = [
-      DiscoveredDevice(ip: '$subnet.1', hostname: 'Router-Admin', openPorts: [80, 443], deviceType: 'Network Admin'),
-      DiscoveredDevice(ip: '$subnet.12', hostname: 'Sony-Bravia-TV', openPorts: [], deviceType: 'IoT / Camera'),
-      DiscoveredDevice(ip: '$subnet.45', hostname: 'Unknown-Device', openPorts: [23], deviceType: 'Generic Device'),
+      DiscoveredDevice(ip: '$subnet.1', macAddress: '70:4F:57:11:22:33', hostname: 'TP-Link-Router', openPorts: [80, 443], deviceType: 'Router / Network Gateway'),
+      DiscoveredDevice(ip: '$subnet.12', macAddress: 'D8:07:B6:AA:BB:CC', hostname: 'Living-Room-TV', openPorts: [], deviceType: 'Smart TV / Display'),
+      DiscoveredDevice(ip: '$subnet.45', macAddress: '00:0C:29:44:55:66', hostname: 'Dev-Server', openPorts: [22, 23], deviceType: 'Workstation / Server (Linux)'),
     ];
     for (var m in mocks) {
       await Future.delayed(const Duration(seconds: 1));

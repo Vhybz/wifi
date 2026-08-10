@@ -247,6 +247,7 @@ class _ScanViewState extends ConsumerState<ScanView>
     final devices = foundDevices.map((d) => DeviceModel(
       userId: supabase.currentUser?.id ?? 'offline_user',
       ipAddress: d.ip,
+      macAddress: d.macAddress,
       deviceName: d.hostname,
       isTrusted: trustedIps.contains(d.ip),
       lastSeen: DateTime.now(),

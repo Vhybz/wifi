@@ -24,6 +24,8 @@ class DeviceModel {
   final String? scanId;
   @HiveField(9)
   final bool isSynced;
+  @HiveField(10)
+  final String? macAddress;
 
   DeviceModel({
     this.id,
@@ -36,6 +38,7 @@ class DeviceModel {
     this.deviceType = 'Generic Device',
     this.scanId,
     this.isSynced = false,
+    this.macAddress,
   });
 
   factory DeviceModel.fromJson(Map<String, dynamic> json) {
@@ -52,6 +55,7 @@ class DeviceModel {
       deviceType: json['device_type'] ?? 'Generic Device',
       scanId: json['scan_id'],
       isSynced: json['is_synced'] ?? true, // Remote data is always synced
+      macAddress: json['mac_address'],
     );
   }
 
@@ -60,6 +64,7 @@ class DeviceModel {
       if (id != null) 'id': id,
       'user_id': userId,
       'ip_address': ipAddress,
+      'mac_address': macAddress,
       'device_name': deviceName,
       'is_trusted': isTrusted,
       'last_seen': lastSeen.toIso8601String(),
@@ -80,6 +85,7 @@ class DeviceModel {
     String? deviceType,
     String? scanId,
     bool? isSynced,
+    String? macAddress,
   }) {
     return DeviceModel(
       id: id ?? this.id,
@@ -92,6 +98,7 @@ class DeviceModel {
       deviceType: deviceType ?? this.deviceType,
       scanId: scanId ?? this.scanId,
       isSynced: isSynced ?? this.isSynced,
+      macAddress: macAddress ?? this.macAddress,
     );
   }
 }
