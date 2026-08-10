@@ -7,6 +7,8 @@ import 'devices_view.dart';
 import 'scans_view.dart';
 import 'alerts_view.dart';
 import 'insights_view.dart';
+import 'map_view.dart';
+import 'topology_view.dart';
 import 'settings_view.dart';
 import 'login_screen.dart';
 import 'profile_screen.dart';
@@ -31,10 +33,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   final List<Widget> _views = [
     const DashboardView(),
+    const TopologyView(),
     const DevicesView(),
     const ScansView(),
     const AlertsView(),
     const InsightsView(),
+    const MapView(),
     const SettingsView(),
   ];
 
@@ -150,12 +154,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   _buildHeader(context, user),
                   const SizedBox(height: 20),
                   _buildMenuItem(0, Icons.dashboard_rounded, 'Dashboard', selectedIndex),
-                  _buildMenuItem(1, Icons.devices_rounded, 'Devices', selectedIndex),
-                  _buildMenuItem(2, Icons.history_rounded, 'Scans', selectedIndex),
-                  _buildMenuItem(3, Icons.notifications_active_rounded, 'Alerts', selectedIndex, 
+                  _buildMenuItem(1, Icons.hub_rounded, 'Device Map', selectedIndex),
+                  _buildMenuItem(2, Icons.devices_rounded, 'Devices', selectedIndex),
+                  _buildMenuItem(3, Icons.history_rounded, 'Scans', selectedIndex),
+                  _buildMenuItem(4, Icons.notifications_active_rounded, 'Alerts', selectedIndex, 
                       badge: alertCount > 0 ? alertCount.toString() : null),
-                  _buildMenuItem(4, Icons.analytics_rounded, 'Insights', selectedIndex),
-                  _buildMenuItem(5, Icons.settings_suggest_rounded, 'Settings', selectedIndex),
+                  _buildMenuItem(5, Icons.analytics_rounded, 'Insights', selectedIndex),
+                  _buildMenuItem(6, Icons.map_rounded, 'GPS History', selectedIndex),
+                  _buildMenuItem(7, Icons.settings_suggest_rounded, 'Settings', selectedIndex),
                 ],
               ),
             ),

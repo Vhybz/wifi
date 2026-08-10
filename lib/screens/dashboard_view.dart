@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:fl_chart/fl_chart.dart';
 import '../core/providers.dart';
 import '../models/device_model.dart';
 import 'scan_view.dart';
@@ -35,6 +36,8 @@ class DashboardView extends ConsumerWidget {
             loading: () => const Center(child: CircularProgressIndicator()),
             error: (err, stack) => _buildSecurityScoreGauge(context, ref, [], primaryColor),
           ),
+          const SizedBox(height: 30),
+          _buildSecurityTrendChart(context, ref),
           const SizedBox(height: 30),
           _buildScanButton(context, primaryColor),
           const SizedBox(height: 30),
@@ -283,6 +286,67 @@ class DashboardView extends ConsumerWidget {
               Icon(statusIcon, color: statusColor, size: 18),
             ],
           )
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSecurityTrendChart(BuildContext context, WidgetRef ref) {
+    final history = ref.watch(securityScoreHistoryProvider);
+    final primaryColor = Theme.of(context).colorScheme.primary;
+
+    return Container(
+      height: 200,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(25),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 20,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Security Trend',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 20),
+          Expanded(
+            child: LineChart(
+              LineChartData(
+                gridData: const FlGridData(show: false),
+                titlesData: const FlTitlesData(show: false),
+                borderData: FlBorderData(show: false),
+                lineBarsData: [
+                  LineChartBarData(
+                    spots: history.asMap().entries.map((e) {
+                      return FlSpot(e.key.toDouble(), e.value);
+                    }).toList(),
+                    isCurved: true,
+                    color: primaryColor,
+                    barWidth: 4,
+                    isStrokeCapRound: true,
+                    dotData: const FlDotData(show: false),
+                    belowBarData: BarAreaData(
+                      show: true,
+                      gradient: LinearGradient(
+                        colors: [
+                          primaryColor.withValues(alpha: 0.3),
+                          primaryColor.withValues(alpha: 0.0),
+                        ],
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );

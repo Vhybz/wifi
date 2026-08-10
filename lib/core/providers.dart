@@ -113,6 +113,24 @@ final alertFilterProvider = StateProvider<String>((ref) => 'All');
 
 final navigationProvider = StateProvider<int>((ref) => 0);
 
+final securityScoreHistoryProvider = Provider<List<double>>((ref) {
+  final scansAsync = ref.watch(scansStreamProvider);
+  final analyzer = ref.read(securityAnalysisProvider);
+  final devicesAsync = ref.watch(devicesStreamProvider);
+  
+  return scansAsync.when(
+    data: (scans) {
+      // In a real app, we'd store the score in the ScanModel. 
+      // For now, let's just use the current score as the latest data point
+      // and generate some mock historical data for visualization.
+      final currentScore = analyzer.calculateSecurityScore(devicesAsync.asData?.value ?? []);
+      return [75.0, 82.0, 78.0, 85.0, currentScore.toDouble()];
+    },
+    loading: () => [80.0],
+    error: (_, __) => [70.0],
+  );
+});
+
 final isGuestProvider = StateProvider<bool>((ref) => false);
 
 final alertCountProvider = Provider<int>((ref) {

@@ -53,6 +53,9 @@ dependencies:
   uuid: ^4.3.3
   speed_test_dart: ^1.0.5
   http: ^1.2.1
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
+  flutter_staggered_animations: ^1.0.0
 
 dev_dependencies:
   flutter_test:
