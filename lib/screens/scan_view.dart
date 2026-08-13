@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
@@ -10,7 +11,7 @@ import '../services/network_service.dart';
 import '../models/device_model.dart';
 import '../models/scan_model.dart';
 import '../services/security_analysis_service.dart';
-import '../services/backend_service.dart';
+import '../core/device_utils.dart';
 
 import 'package:geolocator/geolocator.dart';
 
@@ -21,17 +22,23 @@ class ScanView extends ConsumerStatefulWidget {
   ConsumerState<ScanView> createState() => _ScanViewState();
 }
 
-class _ScanViewState extends ConsumerState<ScanView>
-    with SingleTickerProviderStateMixin {
+class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderStateMixin {
   late AnimationController _controller;
-  
   bool _isScanning = false;
+  bool _showSetup = true;
+  bool _isDeepScan = false;
+  bool _scanCancelled = false;
+  Position? _currentPosition;
+  bool _isFetchingLocation = false;
   final ValueNotifier<int> _devicesFoundNotifier = ValueNotifier<int>(0);
   final ValueNotifier<String> _currentRangeNotifier = ValueNotifier<String>('Initializing...');
   final Stopwatch _stopwatch = Stopwatch();
   final ValueNotifier<List<DiscoveredDevice>> _foundDevicesNotifier = ValueNotifier<List<DiscoveredDevice>>([]);
   final ValueNotifier<List<_DeviceDot>> _deviceDotsNotifier = ValueNotifier<List<_DeviceDot>>([]);
-  final ValueNotifier<RemoteAnalysisReport?> _analysisReportNotifier = ValueNotifier<RemoteAnalysisReport?>(null);
+
+  Map<String, dynamic>? _scanSummary;
+  Set<String> _knownIps = {};
+
 
   @override
   void initState() {
@@ -41,9 +48,145 @@ class _ScanViewState extends ConsumerState<ScanView>
       duration: const Duration(seconds: 4),
     )..repeat();
     
-    // Start scan automatically after a small delay to let UI settle
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // Initialize from settings
+    _isDeepScan = ref.read(scanDepthProvider) == 'Deep';
+    _fetchLocationProactively();
+  }
+
+  Future<void> _fetchLocationProactively() async {
+    setState(() => _isFetchingLocation = true);
+    try {
+      final permissions = ref.read(permissionServiceProvider);
+      bool serviceEnabled = await permissions.isLocationServiceEnabled();
+      if (serviceEnabled) {
+        Position? pos = await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.medium,
+          timeLimit: const Duration(seconds: 5),
+        );
+        if (mounted) setState(() => _currentPosition = pos);
+      }
+    } catch (_) {}
+    if (mounted) setState(() => _isFetchingLocation = false);
+  }
+
+  void _runScan() {
+    final mode = ref.read(scanModeProvider);
+    if (mode == 'Demo') {
+      _startDemoScan();
+    } else {
       _startRealScan();
+    }
+  }
+
+  Future<void> _startDemoScan() async {
+    setState(() {
+      _isScanning = true;
+      _devicesFoundNotifier.value = 0;
+      _stopwatch.reset();
+      _stopwatch.start();
+      _deviceDotsNotifier.value = [];
+      _foundDevicesNotifier.value = [];
+    });
+
+    final random = math.Random();
+    final List<DiscoveredDevice> demoDevices = [
+      DiscoveredDevice(ip: '192.168.1.1', hostname: 'Main Router', openPorts: [80, 443], deviceType: 'Router'),
+      DiscoveredDevice(ip: '192.168.1.15', hostname: 'Work Laptop', openPorts: [22, 3389], deviceType: 'Laptop'),
+      DiscoveredDevice(ip: '192.168.1.22', hostname: 'Smart TV', openPorts: [8008, 1900], deviceType: 'TV'),
+      DiscoveredDevice(ip: '192.168.1.100', hostname: 'Unknown IoT', openPorts: [23], deviceType: 'IoT'),
+    ];
+
+    if (_isDeepScan) {
+      demoDevices.addAll([
+        DiscoveredDevice(ip: '10.0.0.5', hostname: 'Deep Storage', openPorts: [445], deviceType: 'NAS'),
+        DiscoveredDevice(ip: '172.16.0.10', hostname: 'Legacy Switch', openPorts: [], deviceType: 'Infrastructure'),
+      ]);
+    }
+
+    for (var i = 0; i < demoDevices.length; i++) {
+      if (!mounted || _scanCancelled) break;
+      await Future.delayed(Duration(seconds: 1 + random.nextInt(3)));
+      
+      if (_scanCancelled) break;
+      
+      final device = demoDevices[i];
+      final angle = random.nextDouble() * 2 * math.pi;
+      final radius = 40 + random.nextDouble() * 80;
+      final x = math.cos(angle) * radius;
+      final y = math.sin(angle) * radius;
+
+      _devicesFoundNotifier.value = i + 1;
+      _foundDevicesNotifier.value = demoDevices.sublist(0, i + 1);
+      _deviceDotsNotifier.value = [
+        ..._deviceDotsNotifier.value,
+        _DeviceDot(offset: Offset(x, y), isSecure: device.openPorts.isEmpty || !device.openPorts.contains(23))
+      ];
+      _currentRangeNotifier.value = 'Found ${device.hostname}...';
+    }
+
+    _stopwatch.stop();
+    if (!mounted) return;
+
+    // If cancelled but no devices found, just return to setup
+    if (_scanCancelled && _foundDevicesNotifier.value.isEmpty) {
+      setState(() {
+        _isScanning = false;
+        _showSetup = true;
+      });
+      return;
+    }
+
+    setState(() => _isScanning = false);
+    
+    // Save Demo Data (Only what was found if cancelled)
+    final hive = ref.read(hiveServiceProvider);
+    final scanId = const Uuid().v4();
+    final userId = ref.read(supabaseServiceProvider).currentUser?.id ?? 'demo_user';
+    
+    final discoveredDemo = _foundDevicesNotifier.value;
+    
+    // Mock location (e.g. New York)
+    const double lat = 40.7128;
+    const double lon = -74.0060;
+
+    final devices = discoveredDemo.map((d) => DeviceModel(
+      userId: userId,
+      ipAddress: d.ip,
+      macAddress: '00:11:22:33:44:55',
+      deviceName: d.hostname,
+      isTrusted: false,
+      lastSeen: DateTime.now(),
+      openPorts: d.openPorts,
+      deviceType: d.deviceType,
+      scanId: scanId,
+      isSynced: false,
+    )).toList();
+
+    final scan = ScanModel(
+      id: scanId,
+      userId: userId,
+      scanTime: DateTime.now(),
+      totalDevices: discoveredDemo.length,
+      location: 'New York, NY (Demo)',
+      scanName: 'Demo Audit Scan',
+      latitude: lat,
+      longitude: lon,
+      isSynced: false,
+      riskScore: 85,
+    );
+
+    await hive.saveScan(scan);
+    await hive.saveDevices(devices);
+    
+    // Refresh streams to show new data
+    ref.invalidate(devicesStreamProvider);
+    ref.invalidate(scansStreamProvider);
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Demo Scan saved to local cache')));
+    }
+    Future.delayed(const Duration(seconds: 2), () {
+      if (mounted) Navigator.pop(context);
     });
   }
 
@@ -56,88 +199,117 @@ class _ScanViewState extends ConsumerState<ScanView>
 
   Future<void> _startRealScan() async {
     if (!mounted) return;
-
     final permissions = ref.read(permissionServiceProvider);
     final network = ref.read(networkServiceProvider);
-    final supabase = ref.read(supabaseServiceProvider);
+    final supabaseInstance = ref.read(supabaseServiceProvider);
 
-    bool hasPermission = await permissions.requestNetworkPermissions();
-    if (!hasPermission) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Permissions required for network scanning'), duration: Duration(seconds: 4)),
-        );
-      }
-      return;
-    }
-
-    // Check if location services are enabled for geolocator
-    bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    // 1. Check Location Services
+    bool serviceEnabled = await permissions.isLocationServiceEnabled();
     if (!serviceEnabled) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Please enable location services for scan history'), duration: Duration(seconds: 4)),
+        final enable = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Enable Location'),
+            content: const Text('Location services are required to capture precise coordinates for your scan map. Would you like to enable them now?'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('NO, SCAN WITHOUT')),
+              TextButton(
+                onPressed: () async {
+                  Navigator.pop(context, true);
+                  await Geolocator.openLocationSettings();
+                }, 
+                child: const Text('ENABLE SETTINGS', style: TextStyle(fontWeight: FontWeight.bold))
+              ),
+            ],
+          ),
         );
+        
+        // Give the user a moment to toggle and come back
+        if (enable == true) {
+          await Future.delayed(const Duration(seconds: 2));
+          serviceEnabled = await permissions.isLocationServiceEnabled();
+        }
       }
+    }
+
+    // 2. Check Permissions
+    bool hasPermission = await permissions.requestNetworkPermissions();
+    if (!hasPermission) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Permissions required')));
+      setState(() => _showSetup = true);
+      return;
     }
 
     String? localIp = await network.getLocalIp();
     if (localIp == null) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No network connection detected'), duration: Duration(seconds: 4)),
-        );
-      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No network detected')));
+      setState(() => _showSetup = true);
       return;
     }
 
-    final subnets = await network.getAllSubnets();
-    if (subnets.isEmpty) return;
+    final subnets = await network.getAllSubnets(deep: _isDeepScan);
+    if (subnets.isEmpty) {
+      setState(() => _showSetup = true);
+      return;
+    }
 
     String locationName = 'Unknown Location';
-    try {
-      Position position = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.low
-      );
-      locationName = '${position.latitude.toStringAsFixed(4)}, ${position.longitude.toStringAsFixed(4)}';
-    } catch (_) {}
+    double? lat, long;
+
+    // Use proactive position if available, otherwise try one last quick fetch
+    Position? finalPos = _currentPosition;
+    if (finalPos == null) {
+      try {
+        finalPos = await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.high,
+          timeLimit: const Duration(seconds: 10),
+        );
+      } catch (_) {
+        finalPos = await Geolocator.getLastKnownPosition();
+      }
+    }
+
+    if (finalPos != null) {
+      lat = finalPos.latitude;
+      long = finalPos.longitude;
+      locationName = '${lat.toStringAsFixed(4)}, ${long.toStringAsFixed(4)}';
+    }
+
+    // Capture currently known IPs before scan starts to detect new arrivals
+    final hive = ref.read(hiveServiceProvider);
+    _knownIps = hive.getCachedDevices().map((d) => d.ipAddress).toSet();
 
     setState(() {
       _isScanning = true;
+      _showSetup = false;
+      _scanCancelled = false;
+      _scanSummary = null;
       _devicesFoundNotifier.value = 0;
-      _currentRangeNotifier.value = subnets.length > 1 
-          ? 'Scanning ${subnets.length} IP Classes...'
-          : '${subnets.first}.1 - ${subnets.first}.254';
       _stopwatch.reset();
       _stopwatch.start();
       _deviceDotsNotifier.value = [];
       _foundDevicesNotifier.value = [];
     });
 
-    // The UI updates for the stopwatch are now handled by the _StopwatchText widget
-    // to prevent full-page rebuilds every 100ms.
-
     List<DiscoveredDevice> foundDevices = [];
     final Set<String> discoveredIps = {};
     
     try {
       for (var subnet in subnets) {
-        if (!mounted) break;
-        
-        // Update range text for user
+        if (!mounted || _scanCancelled) break;
         _currentRangeNotifier.value = 'Scanning $subnet.x...';
 
-        await for (final device in network.scanSubnet(subnet)) {
-          if (!mounted) break;
+        await for (final device in network.scanSubnet(subnet, deep: _isDeepScan)) {
+          if (!mounted || _scanCancelled) break;
           if (discoveredIps.contains(device.ip)) continue;
           
           discoveredIps.add(device.ip);
           foundDevices.add(device);
           
-          // Calculate a random position for the radar dot
           final random = math.Random();
           final angle = random.nextDouble() * 2 * math.pi;
-          final radius = 30 + random.nextDouble() * 90; // Between 30 and 120
+          final radius = 40 + random.nextDouble() * 80;
           final x = math.cos(angle) * radius;
           final y = math.sin(angle) * radius;
 
@@ -145,49 +317,52 @@ class _ScanViewState extends ConsumerState<ScanView>
           _foundDevicesNotifier.value = List.from(foundDevices);
           _deviceDotsNotifier.value = [
             ..._deviceDotsNotifier.value,
-            _DeviceDot(
-              offset: Offset(x, y),
-              isSecure: device.openPorts.isEmpty,
-            )
+            _DeviceDot(offset: Offset(x, y), isSecure: device.openPorts.isEmpty)
           ];
         }
       }
-    } catch (e) {
-      debugPrint('Scan Error: $e');
-    }
+    } catch (e) { debugPrint('Scan Error: $e'); }
 
     _stopwatch.stop();
-
     if (!mounted) return;
 
-    setState(() {
-      _isScanning = false;
-    });
+    // If cancelled but no devices found, just return to setup
+    if (_scanCancelled && foundDevices.isEmpty) {
+      setState(() {
+        _isScanning = false;
+        _showSetup = true;
+      });
+      return;
+    }
 
+    // Immediately stop the scanning animation once network discovery is done
+    setState(() => _isScanning = false);
+
+    final analyzer = ref.read(securityAnalysisProvider);
     final isGuest = ref.read(isGuestProvider);
 
     String? scanName;
     if (!isGuest) {
-      // Prompt for scan name
-      final nameController = TextEditingController(
-        text: 'Scan ${DateFormat('MMM dd, HH:mm').format(DateTime.now())}',
-      );
-
+      final nameController = TextEditingController(text: 'Scan ${DateFormat('MMM dd, HH:mm').format(DateTime.now())}');
       scanName = await showDialog<String>(
         context: context,
         barrierDismissible: false,
         builder: (context) => AlertDialog(
-          title: const Text('Save Scan'),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text('Save Audit Scan'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Enter a name for this scan result:'),
-              const SizedBox(height: 16),
+              Text('Found ${foundDevices.length} devices. Give this location a name.', style: const TextStyle(fontSize: 13, color: Colors.grey)),
+              const SizedBox(height: 15),
               TextField(
                 controller: nameController,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   hintText: 'e.g. Home Office',
-                  border: OutlineInputBorder(),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  filled: true,
+                  fillColor: Colors.grey.withValues(alpha: 0.05),
                 ),
                 autofocus: true,
               ),
@@ -195,8 +370,8 @@ class _ScanViewState extends ConsumerState<ScanView>
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context, nameController.text),
-              child: const Text('SAVE'),
+              onPressed: () => Navigator.pop(context, nameController.text), 
+              child: const Text('SAVE & FINISH', style: TextStyle(fontWeight: FontWeight.bold))
             ),
           ],
         ),
@@ -204,48 +379,17 @@ class _ScanViewState extends ConsumerState<ScanView>
     }
 
     if (!mounted) return;
-
-    // Save scan to database (Skip if Guest)
-    final hive = ref.read(hiveServiceProvider);
+    
+    // Start processing and saving everything immediately
     final notificationService = ref.read(notificationServiceProvider);
-    final analyzer = ref.read(securityAnalysisProvider);
-
-    double? lat, long;
-    if (!isGuest) {
-      try {
-        Position position = await Geolocator.getCurrentPosition(
-          desiredAccuracy: LocationAccuracy.low
-        );
-        lat = position.latitude;
-        long = position.longitude;
-      } catch (_) {}
-    }
 
     final String scanId = const Uuid().v4();
 
-    final scan = ScanModel(
-      id: scanId,
-      userId: supabase.currentUser?.id ?? 'offline_user',
-      scanTime: DateTime.now(),
-      totalDevices: foundDevices.length,
-      location: locationName,
-      scanName: scanName,
-      latitude: lat,
-      longitude: long,
-      isSynced: false,
-    );
-
-    if (!isGuest) {
-      // Cache to Hive immediately
-      await hive.saveScan(scan);
-    }
-
-    // Get existing trusted devices to carry over status
     final cachedDevices = hive.getCachedDevices();
     final trustedIps = cachedDevices.where((d) => d.isTrusted).map((d) => d.ipAddress).toSet();
 
     final devices = foundDevices.map((d) => DeviceModel(
-      userId: supabase.currentUser?.id ?? 'offline_user',
+      userId: supabaseInstance.currentUser?.id ?? 'offline_user',
       ipAddress: d.ip,
       macAddress: d.macAddress,
       deviceName: d.hostname,
@@ -257,162 +401,137 @@ class _ScanViewState extends ConsumerState<ScanView>
       isSynced: false,
     )).toList();
 
-    // Call Python Backend for Advanced Analysis
-    final backendService = ref.read(backendServiceProvider);
-    final remoteReport = await backendService.analyzeNetwork(devices);
-    _analysisReportNotifier.value = remoteReport;
+    final localFindings = analyzer.analyzeNetwork(devices, knownIps: _knownIps);
+    final localDeviceFindings = ref.read(localDeviceFindingsProvider).value ?? [];
+    int riskScore = analyzer.calculateSecurityScore(devices, localDeviceFindings: localDeviceFindings, knownIps: _knownIps);
 
-    // Perform security analysis for notifications
-    final findings = analyzer.analyzeNetwork(devices);
-    for (var finding in findings) {
-      if (finding.severity == 'Critical') {
-        notificationService.showSecurityAlert(
-          finding.title,
-          finding.description,
-        );
+    // Call Advanced Backend Analysis if available
+    try {
+      final backendService = ref.read(backendServiceProvider);
+      final remoteReport = await backendService.analyzeNetwork(devices);
+      if (remoteReport != null) {
+        // Penalize score for remote findings too
+        riskScore = (riskScore - (remoteReport.findings.length * 10)).clamp(0, 100);
       }
+    } catch (e) {
+      debugPrint('Backend analysis during scan failed: $e');
     }
 
-    if (!isGuest) {
-      // Check for new devices (not in cache)
-      final cachedDevices = hive.getCachedDevices();
-      final cachedIps = cachedDevices.map((d) => d.ipAddress).toSet();
-      for (var device in devices) {
-        if (!cachedIps.contains(device.ipAddress)) {
-          notificationService.showSecurityAlert(
-            'New Device Detected',
-            '${device.deviceName ?? device.ipAddress} joined your network.',
-          );
-        }
-      }
+    setState(() {
+      _scanSummary = {
+        'count': foundDevices.length,
+        'risk': riskScore,
+        'threats': localFindings.length,
+        'time': _stopwatch.elapsed.inSeconds,
+      };
+    });
 
-      // Cache to Hive immediately
-      await hive.saveDevices(devices);
+    final scan = ScanModel(
+      id: scanId,
+      userId: supabaseInstance.currentUser?.id ?? 'offline_user',
+      scanTime: DateTime.now(),
+      totalDevices: foundDevices.length,
+      location: locationName,
+      scanName: scanName,
+      latitude: lat,
+      longitude: long,
+      isSynced: false,
+      riskScore: riskScore,
+    );
 
-      // Sync to Supabase if logged in
-      if (supabase.currentUser != null) {
-        try {
-          await supabase.saveScan(scan);
-          if (devices.isNotEmpty) {
-            await supabase.saveDevices(devices);
-          }
-          
-          // Mark as synced if success
-          await hive.saveScan(scan.copyWith(isSynced: true));
-          await hive.saveDevices(devices.map((d) => d.copyWith(isSynced: true)).toList());
-        } catch (e) {
-          debugPrint('Supabase sync error (Scan will remain offline): $e');
-        }
+    // Always save to local Hive so map and history work for everyone
+    await hive.saveScan(scan);
+    await hive.saveDevices(devices);
+
+    for (var finding in localFindings) {
+      if (finding.severity == 'Critical') notificationService.showSecurityAlert(finding.title, finding.description);
+    }
+
+    // Only sync to Supabase if not a guest and user is logged in
+    if (!isGuest && supabaseInstance.currentUser != null) {
+      try {
+        await supabaseInstance.saveScan(scan);
+        if (devices.isNotEmpty) await supabaseInstance.saveDevices(devices);
+        await hive.saveScan(scan.copyWith(isSynced: true));
+        await hive.saveDevices(devices.map((d) => d.copyWith(isSynced: true)).toList());
+      } catch (e) { 
+        debugPrint('Sync error: $e'); 
       }
     }
 
     if (mounted) {
       if (isGuest) {
-        // Show Guest Report Summary
-        _showGuestReport(context, findings, foundDevices.length);
+        _showGuestReport(context, localFindings, foundDevices.length);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Scan Completed! Found ${foundDevices.length} devices.'),
-            duration: const Duration(seconds: 4),
-            action: SnackBarAction(
-              label: 'VIEW',
-              onPressed: () {
-                if (Navigator.canPop(context)) {
-                  ref.read(navigationProvider.notifier).state = 1; // Go to Devices
-                  Navigator.pop(context);
-                }
-              },
-            ),
-          ),
+          const SnackBar(
+            content: Text('Scan results saved successfully'),
+            backgroundColor: Colors.green,
+            duration: Duration(seconds: 2),
+          )
         );
         
-        // Auto-navigate back after a short delay if devices were found
-        if (foundDevices.isNotEmpty) {
-          Future.delayed(const Duration(seconds: 2), () {
-            if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-              ref.read(navigationProvider.notifier).state = 1; // Go to Devices
-              Navigator.pop(context);
-            }
-          });
-        }
+        // Finalize and return user to a state where they can see data
+        Future.delayed(const Duration(milliseconds: 1500), () async {
+          if (mounted) {
+            // Force a re-fetch from Hive to ensure persistence is solid before navigating
+            ref.read(hiveServiceProvider).getCachedScans();
+            
+            // Force a refresh of the streams to ensure new data appears immediately
+            ref.invalidate(devicesStreamProvider);
+            ref.invalidate(scansStreamProvider);
+            
+            // Navigate back to the main container
+            Navigator.pop(context);
+            
+            // Optional: Move them to the History tab automatically to see the result
+            ref.read(navHistoryProvider.notifier).push(3);
+            ref.read(navigationProvider.notifier).state = 3; 
+          }
+        });
       }
     }
   }
 
   void _showGuestReport(BuildContext context, List<SecurityFinding> findings, int deviceCount) {
+    final theme = Theme.of(context);
     showModalBottomSheet(
       context: context,
-      isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (context) => Container(
-        height: MediaQuery.of(context).size.height * 0.7,
-        decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
-        ),
+        decoration: BoxDecoration(color: theme.scaffoldBackgroundColor, borderRadius: const BorderRadius.vertical(top: Radius.circular(30))),
         padding: const EdgeInsets.all(25),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: Colors.grey[300],
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-            ),
-            const SizedBox(height: 25),
-            const Text(
-              'Guest Security Report',
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'This scan data will not be saved.',
-              style: TextStyle(color: Colors.grey[600]),
-            ),
-            const Divider(height: 40),
-            Row(
-              children: [
-                _buildReportStat('Devices', deviceCount.toString(), Icons.devices),
-                const SizedBox(width: 15),
-                _buildReportStat('Alerts', findings.length.toString(), Icons.warning_amber_rounded),
-              ],
-            ),
-            const SizedBox(height: 25),
-            const Text(
-              'Findings',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 15),
+            const Text('Guest Security Report', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 20),
             Expanded(
-              child: findings.isEmpty 
-                ? const Center(child: Text('No security issues found!'))
+              child: findings.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.check_circle_outline_rounded, color: Colors.green, size: 60),
+                        const SizedBox(height: 15),
+                        const Text('Network Secure', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                        Text('No vulnerabilities found in $deviceCount devices.', style: const TextStyle(color: Colors.grey)),
+                      ],
+                    ),
+                  )
                 : ListView.builder(
                     itemCount: findings.length,
-                    itemBuilder: (context, idx) {
-                      final f = findings[idx];
-                      return ListTile(
-                        leading: Icon(f.icon, color: f.color),
-                        title: Text(f.title, style: const TextStyle(fontWeight: FontWeight.bold)),
-                        subtitle: Text(f.description),
-                      );
-                    },
+                    itemBuilder: (context, idx) => ListTile(
+                      leading: Icon(findings[idx].icon, color: findings[idx].color),
+                      title: Text(findings[idx].title, style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Text(findings[idx].description),
+                    ),
                   ),
             ),
-            const SizedBox(height: 20),
             SizedBox(
               width: double.infinity,
               height: 55,
               child: ElevatedButton(
-                onPressed: () {
-                  Navigator.pop(context); // Close BottomSheet
-                  Navigator.pop(context); // Go back to Dashboard
-                },
+                onPressed: () { Navigator.pop(context); Navigator.pop(context); },
                 child: const Text('BACK TO DASHBOARD'),
               ),
             ),
@@ -422,385 +541,479 @@ class _ScanViewState extends ConsumerState<ScanView>
     );
   }
 
-  Widget _buildReportStat(String label, String value, IconData icon) {
-    return Expanded(
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_showSetup ? 'Scan Setup' : 'Network Scan', style: const TextStyle(fontWeight: FontWeight.bold)),
+      ),
+      body: _showSetup ? _buildSetupScreen(context) : _buildScanScreen(context),
+    );
+  }
+
+  Widget _buildSetupScreen(BuildContext context) {
+    final theme = Theme.of(context);
+    final primaryColor = theme.colorScheme.primary;
+
+    return Padding(
+      padding: const EdgeInsets.all(25.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Choose Scan Depth',
+            style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Select how thorough you want the network audit to be.',
+            style: TextStyle(color: theme.textTheme.bodySmall?.color, fontSize: 14),
+          ),
+          const SizedBox(height: 30),
+          _buildScanTypeCard(
+            context,
+            title: 'Normal Scan',
+            subtitle: 'Quickly audit your current local network subnets.',
+            icon: Icons.speed_rounded,
+            isSelected: !_isDeepScan,
+            onTap: () => setState(() => _isDeepScan = false),
+          ),
+          const SizedBox(height: 20),
+          _buildScanTypeCard(
+            context,
+            title: 'Deep Scan',
+            subtitle: 'Extensive search across common private IP ranges. Takes longer but finds more.',
+            icon: Icons.biotech_rounded,
+            isSelected: _isDeepScan,
+            onTap: () => setState(() => _isDeepScan = true),
+          ),
+          const SizedBox(height: 30),
+          
+          // GPS Status indicator
+          Container(
+            padding: const EdgeInsets.all(15),
+            decoration: BoxDecoration(
+              color: (_currentPosition != null) ? Colors.green.withValues(alpha: 0.05) : Colors.orange.withValues(alpha: 0.05),
+              borderRadius: BorderRadius.circular(15),
+              border: Border.all(color: (_currentPosition != null) ? Colors.green.withValues(alpha: 0.2) : Colors.orange.withValues(alpha: 0.2)),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  (_currentPosition != null) ? Icons.gps_fixed_rounded : Icons.gps_not_fixed_rounded,
+                  color: (_currentPosition != null) ? Colors.green : Colors.orange,
+                  size: 20,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        (_currentPosition != null) ? 'Location Captured' : (_isFetchingLocation ? 'Acquiring GPS Signal...' : 'Location Not Found'),
+                        style: TextStyle(
+                          fontSize: 12, 
+                          fontWeight: FontWeight.bold,
+                          color: (_currentPosition != null) ? Colors.green : Colors.orange
+                        ),
+                      ),
+                      Text(
+                        (_currentPosition != null) 
+                          ? 'Precise coordinates ready for map mapping.' 
+                          : 'Maps may be unavailable for this scan result.',
+                        style: const TextStyle(fontSize: 10, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_currentPosition == null && !_isFetchingLocation)
+                  IconButton(
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    onPressed: _fetchLocationProactively,
+                  )
+              ],
+            ),
+          ),
+          
+          const Spacer(),
+          SizedBox(
+            width: double.infinity,
+            height: 60,
+            child: ElevatedButton(
+              onPressed: () {
+                setState(() => _showSetup = false);
+                _runScan();
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: primaryColor,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              ),
+              child: const Text('START AUDIT', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            ),
+          ),
+          const SizedBox(height: 20),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildScanTypeCard(BuildContext context, {
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    final theme = Theme.of(context);
+    final primaryColor = theme.colorScheme.primary;
+
+    return GestureDetector(
+      onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.all(15),
+        padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
-          color: Colors.grey.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(15),
+          color: theme.cardColor,
+          borderRadius: BorderRadius.circular(25),
+          border: Border.all(
+            color: isSelected ? primaryColor : theme.dividerColor.withValues(alpha: 0.1),
+            width: 2,
+          ),
+          boxShadow: [
+            BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 10, offset: const Offset(0, 5)),
+          ],
         ),
-        child: Column(
+        child: Row(
           children: [
-            Icon(icon, color: Colors.blue),
-            const SizedBox(height: 8),
-            Text(value, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            Text(label, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: isSelected ? primaryColor.withValues(alpha: 0.1) : theme.dividerColor.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(15),
+              ),
+              child: Icon(icon, color: isSelected ? primaryColor : Colors.grey, size: 30),
+            ),
+            const SizedBox(width: 20),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 18,
+                      color: isSelected ? primaryColor : theme.colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: TextStyle(color: theme.textTheme.bodySmall?.color, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            if (isSelected)
+              Icon(Icons.check_circle_rounded, color: primaryColor),
           ],
         ),
       ),
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final primaryColor = Theme.of(context).colorScheme.primary;
-    final cardColor = Theme.of(context).cardColor;
+  Widget _buildScanScreen(BuildContext context) {
+    final theme = Theme.of(context);
+    final primaryColor = theme.colorScheme.primary;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Scan Network'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => Navigator.pop(context),
-        ),
-      ),
-      body: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
+    return CustomScrollView(
+      physics: const BouncingScrollPhysics(),
+      slivers: [
+        SliverToBoxAdapter(
           child: Column(
             children: [
               const SizedBox(height: 30),
               ValueListenableBuilder<List<_DeviceDot>>(
                 valueListenable: _deviceDotsNotifier,
-                builder: (context, dots, _) {
-                  return _RadarView(
-                    isScanning: _isScanning,
-                    controller: _controller,
-                    deviceDots: dots,
-                    primaryColor: primaryColor,
-                    hasRouter: _foundDevicesNotifier.value.any((d) => d.deviceType == 'Router / Network Gateway'),
-                  );
-                },
+                builder: (context, dots, _) => _RadarView(
+                  isScanning: _isScanning,
+                  controller: _controller,
+                  deviceDots: dots,
+                  primaryColor: primaryColor,
+                ),
               ),
-              const SizedBox(height: 40),
-              Text(
-                _isScanning ? 'Scanning your network...' : 'Scan Complete',
-                style: const TextStyle(fontSize: 18, color: Colors.grey),
-              ),
+              const SizedBox(height: 50),
               ValueListenableBuilder<String>(
                 valueListenable: _currentRangeNotifier,
-                builder: (context, range, _) {
-                  return Text(
-                    range,
-                    style: GoogleFonts.jetBrainsMono(
-                        color: Colors.grey, fontSize: 14),
-                  );
-                },
-              ),
-              const SizedBox(height: 20),
-              _StopwatchText(stopwatch: _stopwatch, isScanning: _isScanning, primaryColor: primaryColor),
-              const SizedBox(height: 30),
-              // Stats
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  ValueListenableBuilder<int>(
-                    valueListenable: _devicesFoundNotifier,
-                    builder: (context, count, _) {
-                      return _buildStatItem('Devices Found', count.toString(), Icons.devices, primaryColor, cardColor);
-                    },
+                builder: (context, range, _) => Text(
+                  range,
+                  style: GoogleFonts.jetBrainsMono(
+                    color: theme.textTheme.bodySmall?.color,
+                    fontSize: 14,
                   ),
-                  _buildStatItem('Scan Time', 'Active', Icons.timer, primaryColor, cardColor),
+                ),
+              ),
+              const SizedBox(height: 10),
+              _StopwatchText(
+                stopwatch: _stopwatch,
+                isScanning: _isScanning,
+                primaryColor: primaryColor,
+              ),
+              const SizedBox(height: 40),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  _buildStatItem(
+                    context,
+                    'Devices',
+                    _devicesFoundNotifier,
+                    Icons.devices_rounded,
+                    primaryColor,
+                  ),
+                  _buildStatItem(
+                    context,
+                    'Status',
+                    ValueNotifier(_isDeepScan ? 'Deep Search' : 'Normal Search'),
+                    Icons.security_rounded,
+                    primaryColor,
+                  ),
                 ],
               ),
-              const SizedBox(height: 30),
+              const SizedBox(height: 50),
+              if (_scanSummary != null)
+                _buildSummaryCard(context, _scanSummary!),
               _buildStopButton(),
               const SizedBox(height: 30),
-              
-              // Vulnerabilities and results
-              ValueListenableBuilder<RemoteAnalysisReport?>(
-                valueListenable: _analysisReportNotifier,
-                builder: (context, report, _) {
-                  if (report == null) return const SizedBox.shrink();
-
-                  return Column(
-                    children: [
-                      const Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          'Vulnerability Report (Backend)',
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: report.overallRisk == 'High Risk' 
-                              ? Colors.red.withValues(alpha: 0.1) 
-                              : (report.overallRisk == 'Medium Risk' ? Colors.orange.withValues(alpha: 0.1) : Colors.green.withValues(alpha: 0.1)),
-                          borderRadius: BorderRadius.circular(15),
-                          border: Border.all(
-                            color: report.overallRisk == 'High Risk' ? Colors.red : (report.overallRisk == 'Medium Risk' ? Colors.orange : Colors.green),
-                            width: 1
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              report.overallRisk == 'High Risk' ? Icons.gpp_bad : (report.overallRisk == 'Medium Risk' ? Icons.report_problem : Icons.gpp_good),
-                              color: report.overallRisk == 'High Risk' ? Colors.red : (report.overallRisk == 'Medium Risk' ? Colors.orange : Colors.green),
-                            ),
-                            const SizedBox(width: 12),
-                            Text(
-                              'Overall Status: ${report.overallRisk}',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: report.overallRisk == 'High Risk' ? Colors.red : (report.overallRisk == 'Medium Risk' ? Colors.orange : Colors.green),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 15),
-                      ListView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: report.findings.length,
-                        itemBuilder: (context, index) {
-                          final f = report.findings[index];
-                          return _RemoteFindingItem(finding: f);
-                        },
-                      ),
-                      const SizedBox(height: 30),
-                    ],
-                  );
-                },
-              ),
-
-              ValueListenableBuilder<List<DiscoveredDevice>>(
-                valueListenable: _foundDevicesNotifier,
-                builder: (context, list, _) {
-                  if (list.isEmpty) return const SizedBox.shrink();
-                  
-                  final findings = ref.read(securityAnalysisProvider).analyzeDiscoveredDevices(list);
-
-                  return Column(
-                    children: [
-                      if (findings.isNotEmpty) ...[
-                        const Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            'Security Vulnerabilities',
-                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.redAccent),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        ListView.builder(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          itemCount: findings.length,
-                          itemBuilder: (context, index) {
-                            final finding = findings[index];
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 10),
-                              child: _VulnerabilityItem(finding: finding),
-                            );
-                          },
-                        ),
-                        const SizedBox(height: 30),
-                      ],
-                      _buildRouterSection(primaryColor, list),
-                      const SizedBox(height: 20),
-                      if (list.any((d) => d.deviceType != 'Router / Network Gateway')) ...[
-                        const Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            'Discovered Devices',
-                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        ListView.builder(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          itemCount: list.where((d) => d.deviceType != 'Router / Network Gateway').length,
-                          itemBuilder: (context, index) {
-                            final otherDevices = list.where((d) => d.deviceType != 'Router / Network Gateway').toList();
-                            final device = otherDevices[index];
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 10),
-                              child: _DeviceListItem(device: device, primaryColor: primaryColor),
-                            );
-                          },
-                        ),
-                        const SizedBox(height: 20),
-                      ],
-                    ],
-                  );
-                },
-              ),
-              _buildTipCard(primaryColor),
-              const SizedBox(height: 30),
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildRouterSection(Color primaryColor, List<DiscoveredDevice> list) {
-    final routers = list.where((d) => d.deviceType == 'Router / Network Gateway').toList();
-    if (routers.isEmpty) return const SizedBox.shrink();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'Network Gateway',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-        ),
-        const SizedBox(height: 10),
-        ...routers.map((router) => Container(
-          margin: const EdgeInsets.only(bottom: 10),
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [primaryColor, primaryColor.withValues(alpha: 0.8)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.circular(25),
-            boxShadow: [
-              BoxShadow(
-                color: primaryColor.withValues(alpha: 0.3),
-                blurRadius: 15,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.2),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.router_rounded, color: Colors.white, size: 30),
-              ),
-              const SizedBox(width: 18),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      router.hostname ?? 'Primary Router',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
-                      ),
-                    ),
-                    Text(
-                      router.ip,
-                      style: GoogleFonts.jetBrainsMono(
-                        color: Colors.white.withValues(alpha: 0.8),
-                        fontSize: 14,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Icon(Icons.check_circle, color: Colors.white),
-            ],
-          ),
-        )),
+        _buildDiscoveredSliverList(),
+        const SliverToBoxAdapter(child: SizedBox(height: 40)),
       ],
     );
   }
 
-  Widget _buildStatItem(String label, String value, IconData icon, Color primaryColor, Color cardColor) {
+  Widget _buildDiscoveredSliverList() {
+    return ValueListenableBuilder<List<DiscoveredDevice>>(
+      valueListenable: _foundDevicesNotifier,
+      builder: (context, devices, _) {
+        if (devices.isEmpty) return const SliverToBoxAdapter(child: SizedBox.shrink());
+
+        final theme = Theme.of(context);
+        
+        return SliverMainAxisGroup(
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 25),
+              sliver: SliverToBoxAdapter(
+                child: Text(
+                  'DISCOVERED DEVICES',
+                  style: TextStyle(
+                    color: theme.textTheme.bodySmall?.color?.withValues(alpha: 0.5),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1.2,
+                  ),
+                ),
+              ),
+            ),
+            const SliverToBoxAdapter(child: SizedBox(height: 15)),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 25),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) {
+                    final d = devices[devices.length - 1 - index];
+                    return _buildDiscoveredTile(context, d);
+                  },
+                  childCount: devices.length,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildDiscoveredTile(BuildContext context, DiscoveredDevice device) {
+    final theme = Theme.of(context);
+    final primaryColor = theme.colorScheme.primary;
+    final deviceIcon = DeviceUtils.getIconForDeviceType(device.deviceType);
+    final bool isNew = _knownIps.isNotEmpty && !_knownIps.contains(device.ip);
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 15),
-      width: (MediaQuery.of(context).size.width - 60) / 2,
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(15),
       decoration: BoxDecoration(
-        color: cardColor,
+        color: theme.cardColor,
         borderRadius: BorderRadius.circular(20),
+        border: isNew ? Border.all(color: Colors.orangeAccent.withValues(alpha: 0.3), width: 1) : null,
         boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 15,
-            offset: const Offset(0, 5),
-          ),
+          BoxShadow(color: Colors.black.withValues(alpha: 0.02), blurRadius: 8, offset: const Offset(0, 4)),
         ],
       ),
       child: Row(
         children: [
-          Icon(icon, color: primaryColor, size: 24),
-          const SizedBox(width: 12),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: isNew ? Colors.orangeAccent.withValues(alpha: 0.1) : primaryColor.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(deviceIcon, color: isNew ? Colors.orangeAccent : primaryColor, size: 20),
+          ),
+          const SizedBox(width: 15),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 10, color: Colors.grey)),
-                Text(value,
-                    style: GoogleFonts.jetBrainsMono(
-                        fontWeight: FontWeight.bold, fontSize: 16)),
+                Row(
+                  children: [
+                    Text(
+                      device.ip,
+                      style: GoogleFonts.jetBrainsMono(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
+                    if (isNew) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.orangeAccent,
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: const Text(
+                          'NEW',
+                          style: TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                Text(
+                  device.hostname ?? 'Unknown Host',
+                  style: TextStyle(color: theme.textTheme.bodySmall?.color, fontSize: 12),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ],
             ),
-          )
+          ),
+          if (device.openPorts.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.orangeAccent.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                '${device.openPorts.length} Ports',
+                style: const TextStyle(color: Colors.orangeAccent, fontSize: 10, fontWeight: FontWeight.bold),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatItem(BuildContext context, String label, ValueListenable<dynamic> notifier, IconData icon, Color color) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(20),
+      width: (MediaQuery.of(context).size.width - 60) / 2,
+      decoration: BoxDecoration(color: theme.cardColor, borderRadius: BorderRadius.circular(20), boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.02), blurRadius: 10)]),
+      child: Column(
+        children: [
+          Icon(icon, color: color, size: 28),
+          const SizedBox(height: 10),
+          ValueListenableBuilder(
+            valueListenable: notifier,
+            builder: (context, val, _) => Text('$val', style: GoogleFonts.jetBrainsMono(color: theme.colorScheme.onSurface, fontWeight: FontWeight.bold, fontSize: 20)),
+          ),
+          Text(label, style: TextStyle(color: theme.textTheme.bodySmall?.color, fontSize: 12)),
         ],
       ),
     );
   }
 
   Widget _buildStopButton() {
-    return SizedBox(
-      width: double.infinity,
-      child: OutlinedButton.icon(
-        onPressed: () => Navigator.pop(context),
-        style: OutlinedButton.styleFrom(
-          side: const BorderSide(color: Colors.red, width: 1.5),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          padding: const EdgeInsets.symmetric(vertical: 18),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 25),
+      child: SizedBox(
+        width: double.infinity,
+        height: 60,
+        child: OutlinedButton(
+          onPressed: () {
+            if (_isScanning) {
+              setState(() {
+                _scanCancelled = true;
+                // We don't pop here, _startRealScan will handle finishing and saving
+              });
+            } else {
+              Navigator.pop(context);
+            }
+          },
+          style: OutlinedButton.styleFrom(
+            side: const BorderSide(color: Colors.redAccent),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+          ),
+          child: Text(
+            _isScanning ? 'STOP & SAVE' : 'RETURN', 
+            style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)
+          ),
         ),
-        icon: const Icon(Icons.stop_rounded, color: Colors.red),
-        label: Text(_isScanning ? 'Stop Scan' : 'Back to Dashboard',
-            style: const TextStyle(
-                color: Colors.red, fontWeight: FontWeight.bold, fontSize: 16)),
       ),
     );
   }
 
-  Widget _buildTipCard(Color primaryColor) {
+  Widget _buildSummaryCard(BuildContext context, Map<String, dynamic> summary) {
+    final theme = Theme.of(context);
+    final riskColor = summary['risk'] < 50 ? Colors.redAccent : (summary['risk'] < 80 ? Colors.orangeAccent : Colors.green);
+
     return Container(
-      padding: const EdgeInsets.all(20),
+      margin: const EdgeInsets.symmetric(horizontal: 25),
+      padding: const EdgeInsets.all(25),
       decoration: BoxDecoration(
-        color: primaryColor.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(25),
-        border: Border.all(color: primaryColor.withValues(alpha: 0.1)),
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(30),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 15, offset: const Offset(0, 8)),
+        ],
       ),
-      child: Row(
+      child: Column(
         children: [
-          Icon(Icons.lightbulb_outline, color: primaryColor, size: 30),
-          const SizedBox(width: 15),
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Pro Tip', style: TextStyle(fontWeight: FontWeight.bold)),
-                Text(
-                  'Regular scans help you keep your network safe from intruders.',
-                  style: TextStyle(color: Colors.grey, fontSize: 13),
-                ),
-              ],
-            ),
+          const Text('SCAN SUMMARY', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12, letterSpacing: 1.2, color: Colors.grey)),
+          const SizedBox(height: 20),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              _buildSummaryStat(context, '${summary['count']}', 'Devices', Icons.devices),
+              _buildSummaryStat(context, '${summary['threats']}', 'Threats', Icons.gpp_maybe, color: summary['threats'] > 0 ? Colors.redAccent : Colors.green),
+              _buildSummaryStat(context, '${summary['risk']}%', 'Safety', Icons.security, color: riskColor),
+            ],
           ),
-          const SizedBox(width: 10),
-          Icon(
-            Icons.router_outlined,
-            size: 35,
-            color: primaryColor.withValues(alpha: 0.3),
+          const Divider(height: 40),
+          Text(
+            'Scan completed in ${summary['time']} seconds',
+            style: TextStyle(color: theme.disabledColor, fontSize: 12),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildSummaryStat(BuildContext context, String value, String label, IconData icon, {Color? color}) {
+    final theme = Theme.of(context);
+    return Column(
+      children: [
+        Icon(icon, color: color ?? theme.colorScheme.primary, size: 24),
+        const SizedBox(height: 8),
+        Text(value, style: GoogleFonts.jetBrainsMono(fontWeight: FontWeight.bold, fontSize: 18)),
+        Text(label, style: TextStyle(color: theme.disabledColor, fontSize: 10)),
+      ],
     );
   }
 }
@@ -808,146 +1021,22 @@ class _ScanViewState extends ConsumerState<ScanView>
 class _DeviceDot {
   final Offset offset;
   final bool isSecure;
-
   _DeviceDot({required this.offset, required this.isSecure});
-}
-
-class _RemoteFindingItem extends StatelessWidget {
-  final RemoteSecurityFinding finding;
-
-  const _RemoteFindingItem({required this.finding});
-
-  @override
-  Widget build(BuildContext context) {
-    final color = finding.severity == 'Critical' 
-        ? Colors.red 
-        : (finding.severity == 'High' ? Colors.deepOrange : (finding.severity == 'Medium' ? Colors.orange : Colors.blue));
-
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
-      child: ExpansionTile(
-        leading: Icon(Icons.security_update_warning, color: color),
-        title: Text(finding.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-        subtitle: Text('Severity: ${finding.severity}', style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
-        childrenPadding: const EdgeInsets.all(16),
-        children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Description:', style: TextStyle(fontWeight: FontWeight.bold)),
-                Text(finding.description),
-                const SizedBox(height: 12),
-                const Text('Actionable Advice:', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
-                Text(finding.advice, style: const TextStyle(color: Colors.green)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DeviceListItem extends StatelessWidget {
-  final DiscoveredDevice device;
-  final Color primaryColor;
-
-  const _DeviceListItem({required this.device, required this.primaryColor});
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: primaryColor.withValues(alpha: 0.1),
-          child: Icon(Icons.devices, color: primaryColor, size: 20),
-        ),
-        title: Text(device.hostname ?? 'Unknown Device', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(device.ip, style: GoogleFonts.jetBrainsMono(fontSize: 12)),
-            Text(device.deviceType, style: const TextStyle(fontSize: 11, color: Colors.blueGrey)),
-          ],
-        ),
-        trailing: device.openPorts.isNotEmpty 
-          ? const Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 20)
-          : const Icon(Icons.check_circle_outline, color: Colors.green, size: 20),
-      ),
-    );
-  }
-}
-
-class _VulnerabilityItem extends StatelessWidget {
-  final SecurityFinding finding;
-
-  const _VulnerabilityItem({required this.finding});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: finding.color.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: finding.color.withValues(alpha: 0.1)),
-      ),
-      child: Row(
-        children: [
-          Icon(finding.icon, color: finding.color, size: 24),
-          const SizedBox(width: 15),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  finding.title,
-                  style: TextStyle(fontWeight: FontWeight.bold, color: finding.color),
-                ),
-                Text(
-                  finding.description,
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class _StopwatchText extends StatefulWidget {
   final Stopwatch stopwatch;
   final bool isScanning;
   final Color primaryColor;
-
-  const _StopwatchText({
-    required this.stopwatch,
-    required this.isScanning,
-    required this.primaryColor,
-  });
-
+  const _StopwatchText({required this.stopwatch, required this.isScanning, required this.primaryColor});
   @override
   State<_StopwatchText> createState() => _StopwatchTextState();
 }
 
 class _StopwatchTextState extends State<_StopwatchText> {
   Timer? _timer;
-
   @override
-  void initState() {
-    super.initState();
-    if (widget.isScanning) {
-      _startTimer();
-    }
-  }
-
+  void initState() { super.initState(); if (widget.isScanning) _startTimer(); }
   @override
   void didUpdateWidget(_StopwatchText oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -957,103 +1046,14 @@ class _StopwatchTextState extends State<_StopwatchText> {
       _timer?.cancel();
     }
   }
-
-  void _startTimer() {
-    _timer?.cancel();
-    _timer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
-      if (mounted) setState(() {});
-    });
-  }
-
+  void _startTimer() { _timer?.cancel(); _timer = Timer.periodic(const Duration(milliseconds: 100), (timer) { if (mounted) setState(() {}); }); }
   @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  String _formatDuration(Duration duration) {
-    String twoDigits(int n) => n.toString().padLeft(2, '0');
-    String twoDigitMinutes = twoDigits(duration.inMinutes.remainder(60));
-    String twoDigitSeconds = twoDigits(duration.inSeconds.remainder(60));
-    return "$twoDigitMinutes:$twoDigitSeconds";
-  }
-
+  void dispose() { _timer?.cancel(); super.dispose(); }
   @override
   Widget build(BuildContext context) {
-    return Text(
-      _formatDuration(widget.stopwatch.elapsed),
-      style: GoogleFonts.jetBrainsMono(
-        fontSize: 45,
-        fontWeight: FontWeight.bold,
-        color: widget.primaryColor,
-      ),
-    );
-  }
-}
-
-class _RadarCircles extends StatelessWidget {
-  const _RadarCircles();
-
-  @override
-  Widget build(BuildContext context) {
-    final primaryColor = Theme.of(context).colorScheme.primary;
-    final borderColor = primaryColor.withValues(alpha: 0.1);
-    
-    return Container(
-      width: 250,
-      height: 250,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        border: Border.all(color: borderColor, width: 1.5),
-      ),
-      child: Center(
-        child: Container(
-          width: 170,
-          height: 170,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(color: borderColor, width: 1.5),
-          ),
-          child: Center(
-            child: Container(
-              width: 90,
-              height: 90,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: borderColor, width: 1.5),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _RadarScanner extends StatelessWidget {
-  const _RadarScanner();
-
-  @override
-  Widget build(BuildContext context) {
-    final primaryColor = Theme.of(context).colorScheme.primary;
-    
-    return Container(
-      width: 250,
-      height: 250,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: SweepGradient(
-          center: Alignment.center,
-          startAngle: 0.0,
-          endAngle: math.pi * 2,
-          colors: [
-            primaryColor.withValues(alpha: 0.3),
-            Colors.transparent,
-          ],
-          stops: const [0.0, 0.25],
-        ),
-      ),
-    );
+    final d = widget.stopwatch.elapsed;
+    return Text("${d.inMinutes.remainder(60).toString().padLeft(2, '0')}:${d.inSeconds.remainder(60).toString().padLeft(2, '0')}", 
+      style: GoogleFonts.jetBrainsMono(fontSize: 48, fontWeight: FontWeight.bold, color: widget.primaryColor));
   }
 }
 
@@ -1062,123 +1062,74 @@ class _RadarView extends StatelessWidget {
   final AnimationController controller;
   final List<_DeviceDot> deviceDots;
   final Color primaryColor;
-  final bool hasRouter;
-
-  const _RadarView({
-    required this.isScanning,
-    required this.controller,
-    required this.deviceDots,
-    required this.primaryColor,
-    this.hasRouter = false,
-  });
+  const _RadarView({required this.isScanning, required this.controller, required this.deviceDots, required this.primaryColor});
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Stack(
       alignment: Alignment.center,
       children: [
-        const _RadarCircles(),
+        // Static Background Circles
+        RepaintBoundary(
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              for (double r in [250.0, 170.0, 90.0])
+                Container(
+                  width: r,
+                  height: r,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: theme.dividerColor.withValues(alpha: 0.1)),
+                  ),
+                ),
+              Icon(Icons.wifi, size: 40, color: primaryColor),
+            ],
+          ),
+        ),
+        
+        // Animating Sweep
         if (isScanning)
           RepaintBoundary(
             child: RotationTransition(
               turns: controller,
-              child: const _RadarScanner(),
+              child: Container(
+                width: 250,
+                height: 250,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: SweepGradient(
+                    colors: [primaryColor.withValues(alpha: 0.2), Colors.transparent],
+                    stops: const [0.0, 0.25],
+                  ),
+                ),
+              ),
             ),
-          ),
-        // Device Dots
-        for (var dot in deviceDots)
-          Positioned(
-            left: 125 + dot.offset.dx - 4,
-            top: 125 + dot.offset.dy - 4,
-            child: _PulseDot(isSecure: dot.isSecure),
           ),
         
-        // Center Icon (Switches to Router if found)
-        AnimatedSwitcher(
-          duration: const Duration(milliseconds: 500),
-          child: Icon(
-            hasRouter ? Icons.router_rounded : Icons.wifi, 
-            key: ValueKey(hasRouter),
-            size: 40, 
-            color: hasRouter ? Colors.green : primaryColor
-          ),
-        ),
-
-        // Floating Router Indicator if found
-        if (hasRouter)
-          Positioned(
-            top: 10,
-            right: 10,
-            child: TweenAnimationBuilder(
-              duration: const Duration(milliseconds: 800),
-              tween: Tween<double>(begin: 0, end: 1),
-              builder: (context, double value, child) {
-                return Transform.scale(
-                  scale: value,
-                  child: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.green,
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(color: Colors.green.withValues(alpha: 0.3), blurRadius: 10, spreadRadius: 2)
-                      ],
-                    ),
-                    child: const Icon(Icons.router_outlined, color: Colors.white, size: 16),
-                  ),
-                );
-              },
+        // Dynamic Dots
+        ...deviceDots.map((dot) => Positioned(
+          left: 125 + dot.offset.dx - 4,
+          top: 125 + dot.offset.dy - 4,
+          child: RepaintBoundary(
+            child: Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: dot.isSecure ? Colors.green : Colors.redAccent,
+                boxShadow: [
+                  BoxShadow(
+                    color: (dot.isSecure ? Colors.green : Colors.redAccent).withValues(alpha: 0.5),
+                    blurRadius: 5,
+                  )
+                ],
+              ),
             ),
           ),
+        )),
       ],
-    );
-  }
-}
-
-class _PulseDot extends StatefulWidget {
-  final bool isSecure;
-  const _PulseDot({required this.isSecure});
-
-  @override
-  State<_PulseDot> createState() => _PulseDotState();
-}
-
-class _PulseDotState extends State<_PulseDot> with SingleTickerProviderStateMixin {
-  late AnimationController _anim;
-
-  @override
-  void initState() {
-    super.initState();
-    _anim = AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
-    _anim.forward();
-  }
-
-  @override
-  void dispose() {
-    _anim.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final color = widget.isSecure ? Colors.green : Colors.red;
-    return ScaleTransition(
-      scale: CurvedAnimation(parent: _anim, curve: Curves.elasticOut),
-      child: Container(
-        width: 8,
-        height: 8,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: color,
-          boxShadow: [
-            BoxShadow(
-              color: color.withValues(alpha: 0.5),
-              blurRadius: 5,
-              spreadRadius: 2,
-            )
-          ],
-        ),
-      ),
     );
   }
 }

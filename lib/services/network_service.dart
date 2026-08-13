@@ -6,6 +6,7 @@ import 'package:network_info_plus/network_info_plus.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dart_ping/dart_ping.dart';
 import 'package:multicast_dns/multicast_dns.dart';
+import 'package:wifi_scan/wifi_scan.dart';
 
 class DiscoveredDevice {
   final String ip;
@@ -38,10 +39,14 @@ class NetworkService {
   Stream<List<ConnectivityResult>> get onNetworkChanged => _connectivity.onConnectivityChanged;
 
   Future<String?> getLocalIp() async {
-    if (kIsWeb) return '192.168.1.100';
+    if (kIsWeb) {
+      return null;
+    }
     try {
       final ip = await _networkInfo.getWifiIP();
-      if (ip == null || ip == '0.0.0.0' || ip == '127.0.0.1') return null;
+      if (ip == null || ip == '0.0.0.0' || ip == '127.0.0.1') {
+        return null;
+      }
       return ip;
     } catch (e) {
       return null;
@@ -49,7 +54,9 @@ class NetworkService {
   }
 
   Future<String?> getWifiName() async {
-    if (kIsWeb) return 'Browser_Session (Security Restricted)';
+    if (kIsWeb) {
+      return 'Browser_Session (Security Restricted)';
+    }
     try {
       final name = await _networkInfo.getWifiName();
       return name?.replaceAll('"', '');
@@ -58,12 +65,50 @@ class NetworkService {
     }
   }
 
+  Future<String> getWifiSecurityProtocol() async {
+    if (kIsWeb) return 'Standard';
+    
+    try {
+      final canScan = await WiFiScan.instance.canGetScannedResults();
+      if (canScan != CanGetScannedResults.yes) return 'Protected';
+
+      final results = await WiFiScan.instance.getScannedResults();
+      final currentBssid = await _networkInfo.getWifiBSSID();
+      
+      if (currentBssid == null) return 'Protected';
+
+      final currentNetwork = results.firstWhere(
+        (n) => n.bssid.toLowerCase() == currentBssid.toLowerCase(),
+        orElse: () => results.firstWhere(
+          (n) => n.level > -50, // Fallback to strongest signal if BSSID match fails
+          orElse: () => throw Exception(),
+        ),
+      );
+
+      return _parseProtocol(currentNetwork.capabilities);
+    } catch (_) {
+      return 'WPA2'; // Sensible default
+    }
+  }
+
+  String _parseProtocol(String capabilities) {
+    final caps = capabilities.toUpperCase();
+    if (caps.contains('WPA3')) return 'WPA3';
+    if (caps.contains('WPA2')) return 'WPA2';
+    if (caps.contains('WPA')) return 'WPA';
+    if (caps.contains('WEP')) return 'WEP';
+    if (caps.contains('WPS')) return 'WPA2 (WPS)';
+    return 'Open';
+  }
+
   String? getSubnetSync(String ip) {
-    if (ip.isEmpty || !ip.contains('.')) return null;
+    if (ip.isEmpty || !ip.contains('.')) {
+      return null;
+    }
     return ip.substring(0, ip.lastIndexOf('.'));
   }
 
-  Future<List<String>> getAllSubnets() async {
+  Future<List<String>> getAllSubnets({bool deep = false}) async {
     final List<String> subnets = [];
     
     // 1. Detect from all network interfaces (Supports Class A, B, C)
@@ -89,22 +134,25 @@ class NetworkService {
       final wifiIp = await getLocalIp();
       if (wifiIp != null) {
         final subnet = getSubnetSync(wifiIp);
-        if (subnet != null) subnets.add(subnet);
+        if (subnet != null) {
+          subnets.add(subnet);
+        }
       }
     }
 
     // 3. Common private classes (Deep Discovery)
-    final common = ['192.168.0', '192.168.1', '10.0.0', '172.16.0'];
-    for (var c in common) {
-      if (!subnets.contains(c)) subnets.add(c);
+    if (deep) {
+      final common = ['192.168.0', '192.168.1', '10.0.0', '172.16.0', '172.31.0', '192.168.8', '192.168.100'];
+      for (var c in common) {
+        if (!subnets.contains(c)) subnets.add(c);
+      }
     }
 
     return subnets;
   }
 
-  Stream<DiscoveredDevice> scanSubnet(String subnet) async* {
+  Stream<DiscoveredDevice> scanSubnet(String subnet, {bool deep = false}) async * {
     if (kIsWeb) {
-      yield* _simulateWebScan(subnet);
       return;
     }
 
@@ -113,7 +161,7 @@ class NetworkService {
     // 0. Include the Local IP itself if not already there
     final localIp = await getLocalIp();
     if (localIp != null && localIp.startsWith(subnet)) {
-      final device = await _probeDevice(localIp);
+      final device = await _probeDevice(localIp, deep: deep);
       if (device != null) {
         discoveredIps.add(localIp);
         yield device;
@@ -136,7 +184,7 @@ class NetworkService {
       for (int j = i; j < i + batchSize && j < 255; j++) {
         final ip = '$subnet.$j';
         if (!discoveredIps.contains(ip)) {
-          probes.add(_probeDevice(ip));
+          probes.add(_probeDevice(ip, deep: deep));
         }
       }
 
@@ -202,21 +250,50 @@ class NetworkService {
     }
   }
 
-  Future<DiscoveredDevice?> _probeDevice(String ip) async {
+  Future<DiscoveredDevice?> _probeDevice(String ip, {bool deep = false}) async {
     try {
-      // 1. Security Port Check (Fingerprinting)
-      // We check ports FIRST because it's more reliable than Ping on Android
-      final openPorts = await _checkCommonPorts(ip);
-      
-      // 2. Availability check via Ping (Backup)
-      bool isAlive = openPorts.isNotEmpty;
-      if (!isAlive) {
-        final ping = Ping(ip, count: 1, timeout: 1);
-        final response = await ping.stream.first.timeout(const Duration(seconds: 1));
-        isAlive = response.response != null && response.response!.ip != null;
+      // 1. Initial Connectivity Check (Fast Path)
+      // Check just one extremely common port first to see if the device is responsive
+      bool isResponsive = false;
+      try {
+        final socket = await Socket.connect(ip, 80, timeout: const Duration(milliseconds: 500));
+        isResponsive = true;
+        socket.destroy();
+      } catch (_) {
+        try {
+          final socket = await Socket.connect(ip, 443, timeout: const Duration(milliseconds: 500));
+          isResponsive = true;
+          socket.destroy();
+        } catch (_) {
+          try {
+            // Check common dev/admin ports too
+            final socket = await Socket.connect(ip, 8080, timeout: const Duration(milliseconds: 500));
+            isResponsive = true;
+            socket.destroy();
+          } catch (_) {}
+        }
+      }
+
+      if (!isResponsive) {
+        // Fallback to Ping if ports are closed
+        final ping = Ping(ip, count: 1, timeout: 2);
+        final response = await ping.stream.first.timeout(const Duration(milliseconds: 1500));
+        isResponsive = response.response != null && response.response!.ip != null;
       }
       
-      if (isAlive) {
+      if (!isResponsive && deep) {
+         // In deep mode, try one more common IoT/Service port
+         try {
+           final socket = await Socket.connect(ip, 22, timeout: const Duration(milliseconds: 500));
+           isResponsive = true;
+           socket.destroy();
+         } catch (_) {}
+      }
+
+      if (isResponsive) {
+        // 2. Security Port Check (Fingerprinting)
+        final openPorts = await _checkCommonPorts(ip, deep: deep);
+        
         String? hostname = await _resolveHostname(ip);
         String? serverHeader;
         
@@ -276,7 +353,7 @@ class NetworkService {
     return null;
   }
 
-  Future<List<int>> _checkCommonPorts(String ip) async {
+  Future<List<int>> _checkCommonPorts(String ip, {bool deep = false}) async {
     // Extended discovery ports
     final List<int> criticalPorts = [
       21,   // FTP
@@ -301,9 +378,20 @@ class NetworkService {
       9100, // JetDirect (Printing)
       32400 // Plex Media Server
     ];
+
+    if (deep) {
+      criticalPorts.addAll([
+        25, 110, 143, 993, 995, // Email
+        1433, 3306, 5432, // Databases
+        5900, 5901, // VNC
+        8081, 8443, 8888, // Dev Ports
+        10000, 20000 // Webmin/Config
+      ]);
+    }
+
     final List<int> open = [];
 
-    final List<Future<void>> tasks = criticalPorts.map((port) async {
+    final List<Future<void>> tasks = criticalPorts.toSet().map((port) async {
       try {
         final socket = await Socket.connect(ip, port, timeout: const Duration(milliseconds: 400));
         open.add(port);
@@ -333,65 +421,118 @@ class NetworkService {
     }
 
     // 2. Mobile Devices
-    if (allInfo.contains('iphone') || allInfo.contains('ios') || allInfo.contains('ipad') || allInfo.contains('apple-watch')) return 'Mobile (Apple)';
+    if (allInfo.contains('iphone') || allInfo.contains('ios') || allInfo.contains('ipad') || allInfo.contains('apple-watch')) {
+      return 'Mobile (Apple)';
+    }
     if (allInfo.contains('android') || allInfo.contains('galaxy') || allInfo.contains('pixel') || allInfo.contains('oneplus') || 
-        allInfo.contains('redmi') || allInfo.contains('huawei') || allInfo.contains('xiaomi')) return 'Mobile (Android)';
+        allInfo.contains('redmi') || allInfo.contains('huawei') || allInfo.contains('xiaomi')) {
+      return 'Mobile (Android)';
+    }
     
     // 3. Computers
-    if (allInfo.contains('macbook') || allInfo.contains('mac-') || allInfo.contains('imac')) return 'Workstation (macOS)';
+    if (allInfo.contains('macbook') || allInfo.contains('mac-') || allInfo.contains('imac')) {
+      return 'Workstation (macOS)';
+    }
     if (allInfo.contains('pc') || allInfo.contains('desktop') || allInfo.contains('laptop') || allInfo.contains('win-') || 
         allInfo.contains('surface') || allInfo.contains('dell') || allInfo.contains('hp-') || ports.contains(3389)) {
       return 'Workstation (Windows)';
     }
     if (allInfo.contains('linux') || allInfo.contains('ubuntu') || allInfo.contains('debian') || 
-        allInfo.contains('raspberry') || allInfo.contains('apache') || allInfo.contains('nginx')) return 'Workstation / Server (Linux)';
+        allInfo.contains('raspberry') || allInfo.contains('apache') || allInfo.contains('nginx')) {
+      return 'Workstation / Server (Linux)';
+    }
 
     // 4. Entertainment & Media
-    if (allInfo.contains('tv') || allInfo.contains('bravia') || allInfo.contains('samsung') || allInfo.contains('roku') || allInfo.contains('lg-')) return 'Smart TV / Display';
+    if (allInfo.contains('tv') || allInfo.contains('bravia') || allInfo.contains('samsung') || allInfo.contains('roku') || allInfo.contains('lg-')) {
+      return 'Smart TV / Display';
+    }
     if (allInfo.contains('chromecast') || allInfo.contains('firestick') || allInfo.contains('shield') || 
         allInfo.contains('apple-tv') || allInfo.contains('plex') || ports.contains(8008) || ports.contains(32400)) {
       return 'Media Streaming Device';
     }
-    if (allInfo.contains('playstation') || allInfo.contains('ps4') || allInfo.contains('ps5') || ports.contains(3478)) return 'Gaming Console (PlayStation)';
-    if (allInfo.contains('xbox') || ports.contains(3074)) return 'Gaming Console (Xbox)';
-    if (allInfo.contains('nintendo') || allInfo.contains('switch')) return 'Gaming Console (Nintendo)';
-    if (allInfo.contains('sonos') || allInfo.contains('speaker') || allInfo.contains('echo') || allInfo.contains('alexa')) return 'Smart Speaker / Audio';
+    if (allInfo.contains('playstation') || allInfo.contains('ps4') || allInfo.contains('ps5') || ports.contains(3478)) {
+      return 'Gaming Console (PlayStation)';
+    }
+    if (allInfo.contains('xbox') || ports.contains(3074)) {
+      return 'Gaming Console (Xbox)';
+    }
+    if (allInfo.contains('nintendo') || allInfo.contains('switch')) {
+      return 'Gaming Console (Nintendo)';
+    }
+    if (allInfo.contains('sonos') || allInfo.contains('speaker') || allInfo.contains('echo') || allInfo.contains('alexa')) {
+      return 'Smart Speaker / Audio';
+    }
 
     // 5. IoT & Smart Home
     if (allInfo.contains('cam') || allInfo.contains('doorbell') || allInfo.contains('security') || 
-        allInfo.contains('hikvision') || allInfo.contains('ring') || ports.contains(554)) return 'IoT (Security Camera)';
-    if (allInfo.contains('hue') || allInfo.contains('aqara') || allInfo.contains('tuya') || allInfo.contains('smart-')) return 'IoT (Smart Home Hub)';
+        allInfo.contains('hikvision') || allInfo.contains('ring') || ports.contains(554)) {
+      return 'IoT (Security Camera)';
+    }
+    if (allInfo.contains('hue') || allInfo.contains('aqara') || allInfo.contains('tuya') || allInfo.contains('smart-')) {
+      return 'IoT (Smart Home Hub)';
+    }
     if (allInfo.contains('print') || allInfo.contains('hp-') || allInfo.contains('epson') || 
         allInfo.contains('canon') || allInfo.contains('brother') || ports.contains(9100) || ports.contains(631)) {
       return 'Peripheral (Printer)';
     }
 
     // 6. Storage & Servers
-    if (allInfo.contains('nas') || allInfo.contains('synology') || allInfo.contains('qnap') || ports.contains(548) || ports.contains(2049)) return 'Storage (NAS)';
+    if (allInfo.contains('nas') || allInfo.contains('synology') || allInfo.contains('qnap') || ports.contains(548) || ports.contains(2049)) {
+      return 'Storage (NAS)';
+    }
 
     // 7. Refined Fallbacks based on common port signatures
-    if (ports.contains(3389)) return 'Remote Desktop (Windows)';
-    if (ports.contains(22)) return 'Network Device (Linux/SSH)';
-    if (ports.contains(445) || ports.contains(139)) return 'File Sharing Host (Windows/SMB)';
-    if (ports.contains(80) || ports.contains(443) || ports.contains(8080)) return 'Web-Enabled Device / Admin';
-    if (ports.contains(53)) return 'Network Service (DNS)';
+    if (ports.contains(3389)) {
+      return 'Remote Desktop (Windows)';
+    }
+    if (ports.contains(22)) {
+      return 'Network Device (Linux/SSH)';
+    }
+    if (ports.contains(445) || ports.contains(139)) {
+      return 'File Sharing Host (Windows/SMB)';
+    }
+    if (ports.contains(80) || ports.contains(443) || ports.contains(8080)) {
+      return 'Web-Enabled Device / Admin';
+    }
+    if (ports.contains(53)) {
+      return 'Network Service (DNS)';
+    }
     
     // 8. Heuristic Fallback
-    if (ip.endsWith('.1')) return 'Router / Primary Gateway';
-    if (ports.isNotEmpty) return 'Active Network Service';
+    if (ip.endsWith('.1')) {
+      return 'Router / Primary Gateway';
+    }
+    if (ports.isNotEmpty) {
+      return 'Active Network Service';
+    }
     
     return 'Active Network Device';
   }
 
-  Stream<DiscoveredDevice> _simulateWebScan(String subnet) async* {
-    final mocks = [
-      DiscoveredDevice(ip: '$subnet.1', macAddress: '70:4F:57:11:22:33', hostname: 'TP-Link-Router', openPorts: [80, 443], deviceType: 'Router / Network Gateway'),
-      DiscoveredDevice(ip: '$subnet.12', macAddress: 'D8:07:B6:AA:BB:CC', hostname: 'Living-Room-TV', openPorts: [], deviceType: 'Smart TV / Display'),
-      DiscoveredDevice(ip: '$subnet.45', macAddress: '00:0C:29:44:55:66', hostname: 'Dev-Server', openPorts: [22, 23], deviceType: 'Workstation / Server (Linux)'),
-    ];
-    for (var m in mocks) {
-      await Future.delayed(const Duration(seconds: 1));
-      yield m;
+  Future<String> checkActivity(String ip) async {
+    try {
+      // Perform a very fast probe to check for "liveness"
+      final stopwatch = Stopwatch()..start();
+      final socket = await Socket.connect(ip, 80, timeout: const Duration(milliseconds: 100));
+      stopwatch.stop();
+      socket.destroy();
+      
+      // If response is extremely fast (< 20ms), it's likely very active
+      if (stopwatch.elapsedMilliseconds < 20) {
+        return 'Active';
+      }
+      return 'Idle';
+    } catch (_) {
+      // Try ICMP Ping for non-web devices
+      try {
+        final ping = Ping(ip, count: 1, timeout: 1);
+        final response = await ping.stream.first.timeout(const Duration(milliseconds: 300));
+        if (response.response != null && response.response!.ip != null) {
+          return 'Idle';
+        }
+      } catch (_) {}
     }
+    return 'Inactive';
   }
+
 }

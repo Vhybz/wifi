@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
+import 'dart:math' as math;
 import '../core/providers.dart';
 import '../models/device_model.dart';
 import '../models/scan_model.dart';
@@ -14,79 +15,112 @@ class InsightsView extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final devicesAsync = ref.watch(devicesStreamProvider);
     final scansAsync = ref.watch(scansStreamProvider);
+    final theme = Theme.of(context);
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(25.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Insights',
-            style: Theme.of(context).textTheme.headlineMedium,
-          ),
-          const SizedBox(height: 25),
-          scansAsync.when(
-            data: (scans) => _buildDevicesOverTime(context, scans),
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (err, _) => Center(child: Text('Error: $err')),
-          ),
-          const SizedBox(height: 25),
-          devicesAsync.when(
-            data: (devices) => _buildDeviceTypes(context, devices),
-            loading: () => const SizedBox.shrink(),
-            error: (err, _) => const SizedBox.shrink(),
-          ),
-          const SizedBox(height: 25),
-          devicesAsync.when(
-            data: (devices) => _buildMostActiveDevices(context, devices),
-            loading: () => const SizedBox.shrink(),
-            error: (err, _) => const SizedBox.shrink(),
-          ),
-        ],
+    return Scaffold(
+      body: scansAsync.when(
+        data: (scans) {
+          if (scans.isEmpty) {
+            return Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.analytics_outlined, size: 64, color: theme.disabledColor.withValues(alpha: 0.3)),
+                  const SizedBox(height: 16),
+                  const Text('No scan data for insights.', style: TextStyle(fontWeight: FontWeight.bold)),
+                  Text('Perform your first scan to see trends.', style: TextStyle(color: theme.disabledColor, fontSize: 12)),
+                  const SizedBox(height: 30),
+                  ElevatedButton(
+                    onPressed: () {
+                      ref.read(navHistoryProvider.notifier).push(0);
+                      ref.read(navigationProvider.notifier).state = 0; // Go Home
+                    },
+                    child: const Text('GO TO DASHBOARD'),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(20.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildDevicesOverTime(context, scans),
+                const SizedBox(height: 25),
+                devicesAsync.when(
+                  data: (devices) => _buildDeviceTypes(context, devices),
+                  loading: () => const _InsightsSkeleton(height: 200),
+                  error: (err, _) => const SizedBox.shrink(),
+                ),
+                const SizedBox(height: 25),
+                devicesAsync.when(
+                  data: (devices) => _buildMostActiveDevices(context, devices),
+                  loading: () => const _InsightsSkeleton(height: 250),
+                  error: (err, _) => const SizedBox.shrink(),
+                ),
+                const SizedBox(height: 20),
+              ],
+            ),
+          );
+        },
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (err, _) => Center(child: Text('Error loading scans: $err')),
       ),
     );
   }
 
   Widget _buildDevicesOverTime(BuildContext context, List<ScanModel> scans) {
-    final primaryColor = Theme.of(context).colorScheme.primary;
+    final theme = Theme.of(context);
+    final primaryColor = theme.colorScheme.primary;
     
-    // Take last 7 scans for the chart
-    final displayScans = scans.length > 7 ? scans.sublist(scans.length - 7) : scans;
+    final displayScans = scans.length > 10 ? scans.sublist(scans.length - 10) : scans;
     
-    final List<FlSpot> spots = displayScans.asMap().entries.map((e) {
-      return FlSpot(e.key.toDouble(), e.value.totalDevices.toDouble());
-    }).toList();
-
-    if (spots.isEmpty) {
+    final List<FlSpot> spots = [];
+    if (displayScans.length == 1) {
       spots.add(const FlSpot(0, 0));
+      spots.add(FlSpot(1, displayScans[0].totalDevices.toDouble()));
+    } else {
+      for (int i = 0; i < displayScans.length; i++) {
+        spots.add(FlSpot(i.toDouble(), displayScans[i].totalDevices.toDouble()));
+      }
     }
 
     return Container(
-      padding: const EdgeInsets.all(25),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(25),
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(30),
         boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
-          ),
+          BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 15, offset: const Offset(0, 10)),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Devices Over Time',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-              Text(
-                '${scans.isNotEmpty ? scans.last.totalDevices : 0} Devices',
-                style: GoogleFonts.jetBrainsMono(
-                    color: primaryColor,
-                    fontWeight: FontWeight.bold),
+              const Expanded(
+                child: Text(
+                  'Device Discovery Trend', 
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(color: primaryColor.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(10)),
+                  child: Text(
+                    '${scans.last.totalDevices} Active', 
+                    style: TextStyle(color: primaryColor, fontWeight: FontWeight.bold, fontSize: 11),
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                  ),
+                ),
               ),
             ],
           ),
@@ -95,25 +129,51 @@ class InsightsView extends ConsumerWidget {
             height: 180,
             child: LineChart(
               LineChartData(
-                gridData: const FlGridData(show: false),
-                titlesData: const FlTitlesData(show: false),
+                minY: 0,
+                maxY: (displayScans.map((s) => s.totalDevices).reduce(math.max).toDouble() + 2),
+                gridData: FlGridData(
+                  show: true,
+                  drawVerticalLine: false,
+                  getDrawingHorizontalLine: (value) => FlLine(
+                    color: theme.dividerColor.withValues(alpha: 0.05),
+                    strokeWidth: 1,
+                  ),
+                ),
+                titlesData: const FlTitlesData(
+                  leftTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                  topTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                  rightTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                  bottomTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                ),
                 borderData: FlBorderData(show: false),
+                lineTouchData: LineTouchData(
+                  touchTooltipData: LineTouchTooltipData(
+                    getTooltipColor: (spot) => theme.cardColor,
+                    getTooltipItems: (spots) => spots.map((s) => LineTooltipItem('${s.y.toInt()} Devices', TextStyle(color: primaryColor, fontWeight: FontWeight.bold, fontSize: 12))).toList(),
+                  ),
+                ),
                 lineBarsData: [
                   LineChartBarData(
                     spots: spots,
                     isCurved: true,
                     color: primaryColor,
                     barWidth: 4,
-                    dotData: const FlDotData(show: true),
+                    isStrokeCapRound: true,
+                    dotData: FlDotData(
+                      show: true,
+                      getDotPainter: (spot, percent, bar, index) => FlDotCirclePainter(
+                        radius: 4,
+                        color: primaryColor,
+                        strokeWidth: 2,
+                        strokeColor: Colors.white,
+                      ),
+                    ),
                     belowBarData: BarAreaData(
                       show: true,
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        colors: [
-                          primaryColor.withValues(alpha: 0.2),
-                          primaryColor.withValues(alpha: 0.0),
-                        ],
+                        colors: [primaryColor.withValues(alpha: 0.2), Colors.transparent],
                       ),
                     ),
                   ),
@@ -125,18 +185,8 @@ class InsightsView extends ConsumerWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                displayScans.isNotEmpty 
-                    ? DateFormat('MMM dd').format(displayScans.first.scanTime) 
-                    : 'No data',
-                style: const TextStyle(color: Colors.grey, fontSize: 11),
-              ),
-              Text(
-                displayScans.isNotEmpty 
-                    ? DateFormat('MMM dd').format(displayScans.last.scanTime) 
-                    : '',
-                style: const TextStyle(color: Colors.grey, fontSize: 11),
-              ),
+              Text(DateFormat('MMM dd').format(displayScans.first.scanTime), style: TextStyle(color: theme.disabledColor, fontSize: 10)),
+              Text(DateFormat('MMM dd').format(displayScans.last.scanTime), style: TextStyle(color: theme.disabledColor, fontSize: 10)),
             ],
           )
         ],
@@ -145,86 +195,75 @@ class InsightsView extends ConsumerWidget {
   }
 
   Widget _buildDeviceTypes(BuildContext context, List<DeviceModel> devices) {
-    final primaryColor = Theme.of(context).colorScheme.primary;
+    final theme = Theme.of(context);
+    final primaryColor = theme.colorScheme.primary;
 
-    // Categorization logic based on hostname/device name
-    int mobiles = 0;
-    int computers = 0;
-    int infrastructure = 0;
-    int others = 0;
-
+    Map<String, int> typeCounts = {};
     for (var d in devices) {
-      final name = (d.deviceName ?? d.ipAddress).toLowerCase();
-      if (name.contains('phone') || name.contains('android') || name.contains('ios')) {
-        mobiles++;
-      } else if (name.contains('mac') || name.contains('pc') || name.contains('laptop') || name.contains('desktop')) {
-        computers++;
-      } else if (name.contains('router') || name.contains('gateway') || name.contains('dns')) {
-        infrastructure++;
+      String type = d.deviceType;
+      if (type.contains('Mobile')) {
+        type = 'Mobiles';
+      } else if (type.contains('Workstation')) {
+        type = 'Computers';
+      } else if (type.contains('Router') || type.contains('Gateway')) {
+        type = 'Infrastructure';
       } else {
-        others++;
+        type = 'Other IoT';
       }
+      
+      typeCounts[type] = (typeCounts[type] ?? 0) + 1;
     }
 
-    if (devices.isEmpty) others = 1; // Default for empty state visualization
+    final sortedTypes = typeCounts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    final colors = [primaryColor, const Color(0xFF0091EA), Colors.orangeAccent, Colors.purpleAccent];
 
     return Container(
-      padding: const EdgeInsets.all(25),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(25),
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(30),
         boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
-          ),
+          BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 15, offset: const Offset(0, 10)),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Device Types', style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 30),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final isNarrow = constraints.maxWidth < 320;
-              return Row(
-                children: [
-                  Expanded(
-                    flex: 4,
-                    child: SizedBox(
-                      height: 140,
-                      child: PieChart(
-                        PieChartData(
-                          sectionsSpace: 6,
-                          centerSpaceRadius: isNarrow ? 25 : 35,
-                          sections: [
-                            PieChartSectionData(color: primaryColor, value: mobiles.toDouble(), title: '', radius: 18),
-                            PieChartSectionData(color: const Color(0xFF0091EA), value: computers.toDouble(), title: '', radius: 18),
-                            PieChartSectionData(color: Colors.purpleAccent, value: infrastructure.toDouble(), title: '', radius: 18),
-                            PieChartSectionData(color: Colors.orangeAccent, value: others.toDouble(), title: '', radius: 18),
-                          ],
-                        ),
-                      ),
+          const Text('Inventory Breakdown', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+          const SizedBox(height: 25),
+          Row(
+            children: [
+              Expanded(
+                flex: 4,
+                child: SizedBox(
+                  height: 140,
+                  child: PieChart(
+                    PieChartData(
+                      sectionsSpace: 4,
+                      centerSpaceRadius: 35,
+                      sections: sortedTypes.asMap().entries.map((e) {
+                        return PieChartSectionData(
+                          color: colors[e.key % colors.length],
+                          value: e.value.value.toDouble(),
+                          title: '',
+                          radius: 15,
+                        );
+                      }).toList(),
                     ),
                   ),
-                  const SizedBox(width: 20),
-                  Expanded(
-                    flex: 3,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _TypeIndicator(color: primaryColor, label: 'Mobiles', value: '$mobiles'),
-                        _TypeIndicator(color: const Color(0xFF0091EA), label: 'Computers', value: '$computers'),
-                        _TypeIndicator(color: Colors.purpleAccent, label: 'Infras.', value: '$infrastructure'),
-                        _TypeIndicator(color: Colors.orangeAccent, label: 'Others', value: '$others'),
-                      ],
-                    ),
-                  )
-                ],
-              );
-            },
+                ),
+              ),
+              const SizedBox(width: 20),
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: sortedTypes.asMap().entries.map((e) {
+                    return _TypeIndicator(color: colors[e.key % colors.length], label: e.value.key, value: '${e.value.value}');
+                  }).toList(),
+                ),
+              )
+            ],
           )
         ],
       ),
@@ -232,72 +271,56 @@ class InsightsView extends ConsumerWidget {
   }
 
   Widget _buildMostActiveDevices(BuildContext context, List<DeviceModel> devices) {
-    // Sort by lastSeen descending
-    final activeDevices = List<DeviceModel>.from(devices);
-    activeDevices.sort((a, b) => b.lastSeen.compareTo(a.lastSeen));
-    final displayList = activeDevices.length > 3 ? activeDevices.sublist(0, 3) : activeDevices;
+    final theme = Theme.of(context);
+    final activeDevices = List<DeviceModel>.from(devices)..sort((a, b) => b.lastSeen.compareTo(a.lastSeen));
+    final displayList = activeDevices.length > 5 ? activeDevices.sublist(0, 5) : activeDevices;
 
     return Container(
-      padding: const EdgeInsets.all(25),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.circular(25),
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(30),
         boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
-          ),
+          BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 15, offset: const Offset(0, 10)),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          const Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Recently Active',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-              Icon(Icons.access_time_rounded, color: Theme.of(context).colorScheme.primary, size: 22),
+              Text('Recently Online', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              Icon(Icons.history_toggle_off_rounded, color: Colors.grey, size: 20),
             ],
           ),
-          const SizedBox(height: 25),
+          const SizedBox(height: 20),
           if (displayList.isEmpty)
-            const Center(child: Text('No device activity recorded', style: TextStyle(color: Colors.grey, fontSize: 12))),
-          for (int i = 0; i < displayList.length; i++)
-            _buildActiveItem(
-              context, 
-              '${i + 1}', 
-              displayList[i].deviceName ?? displayList[i].ipAddress, 
-              DateFormat('HH:mm').format(displayList[i].lastSeen)
-            ),
+            const Center(child: Text('No recent activity detected.', style: TextStyle(color: Colors.grey, fontSize: 12))),
+          ...displayList.asMap().entries.map((e) => _buildActiveItem(context, '${e.key + 1}', e.value)),
         ],
       ),
     );
   }
 
-  Widget _buildActiveItem(BuildContext context, String rank, String name, String data) {
+  Widget _buildActiveItem(BuildContext context, String rank, DeviceModel device) {
+    final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10.0),
+      padding: const EdgeInsets.symmetric(vertical: 12.0),
       child: Row(
         children: [
-          Text(
-            rank,
-            style: GoogleFonts.jetBrainsMono(
-                color: Colors.grey, fontWeight: FontWeight.bold),
-          ),
+          Text(rank, style: GoogleFonts.jetBrainsMono(color: theme.disabledColor, fontWeight: FontWeight.bold, fontSize: 12)),
           const SizedBox(width: 20),
           Expanded(
-              child:
-                  Text(name, 
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w500))),
-          Text(
-            data,
-            style: GoogleFonts.jetBrainsMono(
-                fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.onSurface),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(device.deviceName ?? 'Unknown Host', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                Text(device.ipAddress, style: TextStyle(color: theme.disabledColor, fontSize: 11)),
+              ],
+            ),
           ),
+          Text(DateFormat('HH:mm').format(device.lastSeen), style: GoogleFonts.jetBrainsMono(fontWeight: FontWeight.bold, color: theme.colorScheme.primary, fontSize: 12)),
         ],
       ),
     );
@@ -308,40 +331,34 @@ class _TypeIndicator extends StatelessWidget {
   final Color color;
   final String label;
   final String value;
-
-  const _TypeIndicator(
-      {required this.color, required this.label, required this.value});
-
+  const _TypeIndicator({required this.color, required this.label, required this.value});
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
         children: [
-          Container(
-              width: 10,
-              height: 10,
-              decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.grey, fontSize: 13),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            value,
-            style: GoogleFonts.jetBrainsMono(
-              fontSize: 13,
-              fontWeight: FontWeight.bold,
-              color: Theme.of(context).colorScheme.onSurface,
-            ),
-          ),
+          Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+          const SizedBox(width: 10),
+          Expanded(child: Text(label, style: TextStyle(color: theme.disabledColor, fontSize: 12), overflow: TextOverflow.ellipsis)),
+          const SizedBox(width: 10),
+          Text(value, style: GoogleFonts.jetBrainsMono(fontSize: 12, fontWeight: FontWeight.bold)),
         ],
       ),
+    );
+  }
+}
+
+class _InsightsSkeleton extends StatelessWidget {
+  final double height;
+  const _InsightsSkeleton({required this.height});
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: height,
+      width: double.infinity,
+      decoration: BoxDecoration(color: Theme.of(context).cardColor, borderRadius: BorderRadius.circular(30)),
     );
   }
 }

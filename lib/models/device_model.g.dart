@@ -26,14 +26,17 @@ class DeviceModelAdapter extends TypeAdapter<DeviceModel> {
       openPorts: (fields[6] as List).cast<int>(),
       deviceType: fields[7] as String,
       scanId: fields[8] as String?,
-      isSynced: fields[9] as bool? ?? true,
+      isSynced: fields[9] as bool,
+      macAddress: fields[10] as String?,
+      estimatedUsageMB: fields[11] as double,
+      lastActivityStatus: fields[12] as String,
     );
   }
 
   @override
   void write(BinaryWriter writer, DeviceModel obj) {
     writer
-      ..writeByte(10)
+      ..writeByte(13)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -53,7 +56,13 @@ class DeviceModelAdapter extends TypeAdapter<DeviceModel> {
       ..writeByte(8)
       ..write(obj.scanId)
       ..writeByte(9)
-      ..write(obj.isSynced);
+      ..write(obj.isSynced)
+      ..writeByte(10)
+      ..write(obj.macAddress)
+      ..writeByte(11)
+      ..write(obj.estimatedUsageMB)
+      ..writeByte(12)
+      ..write(obj.lastActivityStatus);
   }
 
   @override

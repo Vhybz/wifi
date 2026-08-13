@@ -15,6 +15,7 @@ Stores information about discovered network devices.
 | `device_name` | `text` | User-defined or discovered name (Optional) |
 | `is_trusted` | `boolean` | Whether the user trusts this device (Default: `false`) |
 | `last_seen` | `timestamp with time zone` | When the device was last detected |
+| `mac_address` | `text` | The hardware MAC address (if available) |
 | `open_ports` | `int[]` | Array of open ports discovered |
 | `device_type` | `text` | Classified type of device |
 | `scan_id` | `uuid` | Reference to the scan session |
@@ -30,6 +31,7 @@ Stores the history of network scans.
 | `total_devices` | `int` | Number of devices found during the scan |
 | `location` | `text` | GPS or human-readable location |
 | `scan_name` | `text` | User-defined name for the scan |
+| `risk_score` | `int` | Security score calculated for the scan (0-100) |
 | `latitude` | `float8` | GPS latitude |
 | `longitude` | `float8` | GPS longitude |
 
@@ -48,6 +50,7 @@ create table public.scans (
   total_devices int not null,
   location text,
   scan_name text,
+  risk_score int default 100,
   latitude float8,
   longitude float8
 );
@@ -57,6 +60,7 @@ create table public.devices (
   id uuid default uuid_generate_v4() primary key,
   user_id uuid references auth.users(id) on delete cascade not null,
   ip_address text not null,
+  mac_address text,
   device_name text,
   is_trusted boolean default false,
   last_seen timestamp with time zone default now(),
@@ -74,4 +78,19 @@ alter table public.scans disable row level security;
 
 -- 4. Storage Bucket for Avatars
 -- Note: You must manually create the 'avatars' bucket in the Supabase Storage UI and set it to public.
+
+---
+
+## Migration: Update Existing Tables
+If you already created the tables previously, run these commands to add the missing columns:
+
+```sql
+-- Add mac_address to devices
+alter table public.devices 
+add column if not exists mac_address text;
+
+-- Add risk_score to scans
+alter table public.scans 
+add column if not exists risk_score int default 100;
+```
 ```

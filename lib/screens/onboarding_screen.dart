@@ -22,19 +22,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       OnboardingItem(
         title: 'Smart Discovery',
         description: 'Automatically scan and map every device connected to your network with pinpoint accuracy.',
-        icon: Icons.radar_rounded,
+        imagePath: 'assets/lotties/radar_scan.png',
         color: primaryColor,
       ),
       OnboardingItem(
         title: 'Intruder Prevention',
         description: 'Receive real-time alerts when unauthorized devices attempt to bridge your secure connection.',
-        icon: Icons.notifications_active_rounded,
+        imagePath: 'assets/lotties/wifi_signal.png',
         color: const Color(0xFF0091EA),
       ),
       OnboardingItem(
         title: 'Security Insights',
         description: 'Analyze network trends and device behavior to maintain an impenetrable home perimeter.',
-        icon: Icons.analytics_rounded,
+        imagePath: 'assets/lotties/connecting_lines.png',
         color: Colors.deepPurpleAccent,
       ),
     ];
@@ -65,53 +65,79 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             onPageChanged: (idx) => setState(() => _currentPage = idx),
             itemBuilder: (context, idx) {
               final item = items[idx];
-              return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 40.0),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    // Animated Icon Container
-                    TweenAnimationBuilder(
-                      key: ValueKey(idx),
-                      duration: const Duration(milliseconds: 800),
-                      tween: Tween<double>(begin: 0, end: 1),
-                      builder: (context, double value, child) {
-                        return Transform.scale(
-                          scale: 0.5 + (0.5 * value),
-                          child: Opacity(opacity: value, child: child),
-                        );
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.all(40),
-                        decoration: BoxDecoration(
-                          color: item.color.withValues(alpha: 0.1),
-                          shape: BoxShape.circle,
+              return SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 40.0),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      // Animated Icon Container
+                      TweenAnimationBuilder(
+                        key: ValueKey(idx),
+                        duration: const Duration(milliseconds: 800),
+                        tween: Tween<double>(begin: 0, end: 1),
+                        builder: (context, double value, child) {
+                          return Transform.scale(
+                            scale: 0.5 + (0.5 * value),
+                            child: Opacity(opacity: value, child: child),
+                          );
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: item.color.withValues(alpha: 0.3),
+                                blurRadius: 30,
+                                spreadRadius: 2,
+                              ),
+                              BoxShadow(
+                                color: item.color.withValues(alpha: 0.2),
+                                blurRadius: 10,
+                                spreadRadius: 5,
+                              ),
+                            ],
+                            border: Border.all(
+                              color: item.color.withValues(alpha: 0.1),
+                              width: 5,
+                            ),
+                          ),
+                          child: ClipOval(
+                            child: Transform.scale(
+                              scale: 1.2,
+                              child: Image.asset(
+                                item.imagePath,
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                          ),
                         ),
-                        child: Icon(item.icon, size: 100, color: item.color),
                       ),
-                    ),
-                    const SizedBox(height: 60),
-                    
-                    // Text Content
-                    Text(
-                      item.title,
-                      style: theme.textTheme.headlineMedium?.copyWith(
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -1.0,
-                        color: theme.colorScheme.onSurface,
+                      const SizedBox(height: 60),
+                      
+                      // Text Content
+                      Text(
+                        item.title,
+                        style: theme.textTheme.headlineMedium?.copyWith(
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -1.0,
+                          color: theme.colorScheme.onSurface,
+                        ),
+                        textAlign: TextAlign.center,
                       ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 20),
-                    Text(
-                      item.description,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: Colors.grey[600],
-                        height: 1.5,
+                      const SizedBox(height: 20),
+                      Text(
+                        item.description,
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          color: Colors.grey[600],
+                          height: 1.5,
+                        ),
+                        textAlign: TextAlign.center,
                       ),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               );
             },
@@ -119,84 +145,87 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           
           // Bottom Controls
           Positioned(
-            bottom: 60,
+            bottom: 40,
             left: 30,
             right: 30,
-            child: Column(
-              children: [
-                // Page Indicator
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: List.generate(
-                    items.length,
-                    (index) => AnimatedContainer(
-                      duration: const Duration(milliseconds: 300),
-                      margin: const EdgeInsets.symmetric(horizontal: 4),
-                      width: _currentPage == index ? 24 : 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(4),
-                        color: _currentPage == index
-                            ? items[_currentPage].color
-                            : Colors.grey.withValues(alpha: 0.3),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                children: [
+                  // Page Indicator
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: List.generate(
+                      items.length,
+                      (index) => AnimatedContainer(
+                        duration: const Duration(milliseconds: 300),
+                        margin: const EdgeInsets.symmetric(horizontal: 4),
+                        width: _currentPage == index ? 24 : 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(4),
+                          color: _currentPage == index
+                              ? items[_currentPage].color
+                              : Colors.grey.withValues(alpha: 0.3),
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 40),
-                
-                // Navigation Buttons
-                Row(
-                  children: [
-                    if (!isLastPage)
-                      TextButton(
-                        onPressed: _finishOnboarding,
-                        child: Text(
-                          'SKIP',
-                          style: TextStyle(
-                            color: Colors.grey[500],
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.2,
+                  const SizedBox(height: 40),
+                  
+                  // Navigation Buttons
+                  Row(
+                    children: [
+                      if (!isLastPage)
+                        TextButton(
+                          onPressed: _finishOnboarding,
+                          child: Text(
+                            'SKIP',
+                            style: TextStyle(
+                              color: Colors.grey[500],
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1.2,
+                            ),
+                          ),
+                        ),
+                      const Spacer(),
+                      SizedBox(
+                        height: 55,
+                        width: isLastPage ? MediaQuery.of(context).size.width - 60 : 140,
+                        child: ElevatedButton(
+                          onPressed: () {
+                            if (isLastPage) {
+                              _finishOnboarding();
+                            } else {
+                              _controller.nextPage(
+                                duration: const Duration(milliseconds: 400),
+                                curve: Curves.easeInOut,
+                              );
+                            }
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: items[_currentPage].color,
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(15),
+                            ),
+                          ),
+                          child: Text(
+                            isLastPage ? 'GET STARTED' : 'CONTINUE',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1.0,
+                            ),
                           ),
                         ),
                       ),
-                    const Spacer(),
-                    SizedBox(
-                      height: 55,
-                      width: isLastPage ? MediaQuery.of(context).size.width - 60 : 140,
-                      child: ElevatedButton(
-                        onPressed: () {
-                          if (isLastPage) {
-                            _finishOnboarding();
-                          } else {
-                            _controller.nextPage(
-                              duration: const Duration(milliseconds: 400),
-                              curve: Curves.easeInOut,
-                            );
-                          }
-                        },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: items[_currentPage].color,
-                          foregroundColor: Colors.white,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(15),
-                          ),
-                        ),
-                        child: Text(
-                          isLastPage ? 'GET STARTED' : 'CONTINUE',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 1.0,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+                    ],
+                  ),
+                ],
+              ),
             ),
-          )
+          ),
         ],
       ),
     );
@@ -221,13 +250,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 class OnboardingItem {
   final String title;
   final String description;
-  final IconData icon;
+  final String imagePath;
   final Color color;
 
   OnboardingItem({
     required this.title,
     required this.description,
-    required this.icon,
+    required this.imagePath,
     required this.color,
   });
 }

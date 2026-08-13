@@ -1,17 +1,17 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/providers.dart';
 import 'dashboard_view.dart';
 import 'devices_view.dart';
 import 'scans_view.dart';
+import 'map_view.dart';
+import 'settings_view.dart';
 import 'alerts_view.dart';
 import 'insights_view.dart';
-import 'map_view.dart';
 import 'topology_view.dart';
-import 'settings_view.dart';
-import 'login_screen.dart';
+import 'security_report_view.dart';
 import 'profile_screen.dart';
+import 'login_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -21,10 +21,11 @@ class HomeScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+
   @override
   void initState() {
     super.initState();
-    // Initialize Background Sync
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(syncServiceProvider).init();
       ref.read(syncServiceProvider).performSync();
@@ -34,282 +35,323 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final List<Widget> _views = [
     const DashboardView(),
     const TopologyView(),
-    const DevicesView(),
+    const DevicesView(), 
     const ScansView(),
     const AlertsView(),
     const InsightsView(),
     const MapView(),
+    const SecurityReportView(),
+    const ProfileScreen(),
     const SettingsView(),
   ];
 
   @override
   Widget build(BuildContext context) {
     final selectedIndex = ref.watch(navigationProvider);
-    final alertCount = ref.watch(alertCountProvider);
-    final theme = ref.watch(themeProvider);
-    final supabase = ref.watch(supabaseServiceProvider);
-    final appTheme = Theme.of(context);
+    final user = ref.watch(currentUserProvider);
+    final avatarUrl = user?.userMetadata?['avatar_url'];
+    
+    // Initialize background services
+    ref.watch(networkTrafficProvider);
 
-    return Scaffold(
-      appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(70),
-        child: ClipRect(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-            child: AppBar(
-              centerTitle: true,
-              elevation: 0,
-              backgroundColor: appTheme.scaffoldBackgroundColor.withValues(alpha: 0.7),
-              leading: Builder(
-                builder: (context) => Padding(
-                  padding: const EdgeInsets.only(left: 8.0),
-                  child: IconButton(
-                    icon: Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: appTheme.colorScheme.onSurface.withValues(alpha: 0.05),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(Icons.menu_rounded, 
-                        color: appTheme.colorScheme.onSurface, 
-                        size: 24),
-                    ),
-                    onPressed: () => Scaffold.of(context).openDrawer(),
-                  ),
-                ),
+    final effectiveIndex = selectedIndex >= _views.length ? 0 : selectedIndex;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        
+        final history = ref.read(navHistoryProvider.notifier);
+        final lastIndex = history.pop();
+        
+        if (lastIndex != null) {
+          ref.read(navigationProvider.notifier).state = lastIndex;
+        } else {
+          // If no history and we are not on Dashboard, go to Dashboard
+          if (selectedIndex != 0) {
+            ref.read(navigationProvider.notifier).state = 0;
+          } else {
+            // Already on Dashboard, stay in app
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Swipe back or use Home to minimize.'),
+                duration: Duration(seconds: 1),
               ),
-              title: Text(
-                'Wi-Fi Auditor',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: -0.5,
-                  color: appTheme.colorScheme.onSurface,
-                ),
-              ),
-              actions: [
-                // Theme Toggle
-                IconButton(
-                  onPressed: () => theme.toggleTheme(),
-                  icon: Icon(
-                    theme.isDarkMode ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-                    color: appTheme.colorScheme.onSurface.withValues(alpha: 0.6),
-                    size: 22,
-                  ),
-                ),
-                // Profile Quick Link
-                Padding(
-                  padding: const EdgeInsets.only(right: 16, left: 4),
-                  child: InkWell(
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const ProfileScreen()),
-                    ),
-                    child: Container(
-                      padding: const EdgeInsets.all(2),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: appTheme.colorScheme.primary.withValues(alpha: 0.3),
-                          width: 1,
-                        ),
-                      ),
-                      child: CircleAvatar(
-                        radius: 16,
-                        backgroundColor: appTheme.colorScheme.primary.withValues(alpha: 0.1),
-                        child: Icon(Icons.person_outline, 
-                          size: 18, 
-                          color: appTheme.colorScheme.primary),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            );
+          }
+        }
+      },
+      child: Scaffold(
+        key: _scaffoldKey,
+        drawer: _buildDrawer(context, user, avatarUrl),
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          leading: IconButton(
+            icon: const Icon(Icons.menu_rounded),
+            onPressed: () => _scaffoldKey.currentState?.openDrawer(),
           ),
+          title: Text(
+            _getTitle(effectiveIndex),
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+          centerTitle: true,
+          actions: [
+            IconButton(
+              icon: Icon(
+                ref.watch(themeProvider).isDarkMode 
+                    ? Icons.light_mode_rounded 
+                    : Icons.dark_mode_rounded,
+              ),
+              onPressed: () => ref.read(themeProvider.notifier).toggleTheme(),
+            ),
+            if (effectiveIndex == 0) // Show on Dashboard
+              Padding(
+                padding: const EdgeInsets.only(right: 15.0),
+                child: GestureDetector(
+                  onTap: () {
+                    ref.read(navHistoryProvider.notifier).push(8);
+                    ref.read(navigationProvider.notifier).state = 8; // Profile tab
+                  },
+                  child: CircleAvatar(
+                    radius: 18,
+                    backgroundColor: Colors.grey.shade200,
+                    backgroundImage: (avatarUrl != null && avatarUrl.isNotEmpty) 
+                        ? NetworkImage(avatarUrl) 
+                        : null,
+                    child: (avatarUrl == null || avatarUrl.isEmpty)
+                        ? const Icon(Icons.person_rounded, size: 18, color: Colors.grey)
+                        : null,
+                  ),
+                ),
+              ),
+          ],
         ),
-      ),
-      drawer: _buildImprovedDrawer(context, theme, supabase, selectedIndex, alertCount),
-      body: SafeArea(
-        child: _views[selectedIndex],
+        body: SafeArea(
+          bottom: true,
+          child: _views[effectiveIndex],
+        ),
       ),
     );
   }
 
-  Widget _buildImprovedDrawer(BuildContext context, dynamic theme, dynamic supabase, int selectedIndex, int alertCount) {
-    final user = supabase.currentUser;
-    final appTheme = Theme.of(context);
+  String _getTitle(int index) {
+    switch (index) {
+      case 0: return 'Dashboard';
+      case 1: return 'Topology';
+      case 2: return 'Devices';
+      case 3: return 'Scan History';
+      case 4: return 'Alerts';
+      case 5: return 'Insights';
+      case 6: return 'Maps';
+      case 7: return 'Security Report';
+      case 8: return 'Profile';
+      case 9: return 'Settings';
+      default: return 'SecureNet';
+    }
+  }
+
+  Widget _buildDrawer(BuildContext context, dynamic user, String? avatarUrl) {
+    final theme = Theme.of(context);
+    final selectedIndex = ref.watch(navigationProvider);
+    final isGuest = ref.watch(isGuestProvider);
+    final alertCount = ref.watch(alertCountProvider);
+    
+    final firstName = user?.userMetadata?['first_name'] ?? (isGuest ? 'Guest' : 'User');
+    final surname = user?.userMetadata?['surname'] ?? (isGuest ? 'Auditor' : '');
+    final email = user?.email ?? (isGuest ? 'Guest Session' : 'Scanning active...');
 
     return Drawer(
-      width: MediaQuery.of(context).size.width * 0.65,
-      backgroundColor: appTheme.scaffoldBackgroundColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.zero,
-      ),
+      backgroundColor: Theme.of(context).drawerTheme.backgroundColor,
+      width: MediaQuery.of(context).size.width * 0.75,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Header Section with subtle theme background
+          Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  theme.colorScheme.primary.withValues(alpha: 0.08),
+                  theme.colorScheme.primary.withValues(alpha: 0.02),
+                  theme.drawerTheme.backgroundColor ?? Colors.transparent,
+                ],
+              ),
+            ),
+            padding: const EdgeInsets.fromLTRB(25, 60, 25, 30),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    GestureDetector(
+                      onTap: () {
+                        ref.read(navHistoryProvider.notifier).push(8);
+                        ref.read(navigationProvider.notifier).state = 8;
+                        Navigator.pop(context);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(color: theme.colorScheme.primary.withValues(alpha: 0.1), width: 2),
+                          boxShadow: [
+                            BoxShadow(color: theme.colorScheme.primary.withValues(alpha: 0.05), blurRadius: 10, offset: const Offset(0, 5))
+                          ],
+                        ),
+                        child: CircleAvatar(
+                          radius: 35,
+                          backgroundColor: theme.cardColor,
+                          backgroundImage: (avatarUrl != null && avatarUrl.isNotEmpty) 
+                              ? NetworkImage(avatarUrl) 
+                              : null,
+                          child: (avatarUrl == null || avatarUrl.isEmpty)
+                              ? Icon(Icons.person_outline_rounded, color: theme.colorScheme.primary.withValues(alpha: 0.5), size: 30)
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 25),
+                Text(
+                  '$firstName\n$surname',
+                  style: const TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w900,
+                    height: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  email,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.6)),
+                ),
+              ],
+            ),
+          ),
+
+          // Menu Items
           Expanded(
             child: SingleChildScrollView(
               child: Column(
                 children: [
-                  _buildHeader(context, user),
-                  const SizedBox(height: 20),
-                  _buildMenuItem(0, Icons.dashboard_rounded, 'Dashboard', selectedIndex),
-                  _buildMenuItem(1, Icons.hub_rounded, 'Device Map', selectedIndex),
-                  _buildMenuItem(2, Icons.devices_rounded, 'Devices', selectedIndex),
-                  _buildMenuItem(3, Icons.history_rounded, 'Scans', selectedIndex),
-                  _buildMenuItem(4, Icons.notifications_active_rounded, 'Alerts', selectedIndex, 
-                      badge: alertCount > 0 ? alertCount.toString() : null),
-                  _buildMenuItem(5, Icons.analytics_rounded, 'Insights', selectedIndex),
-                  _buildMenuItem(6, Icons.map_rounded, 'GPS History', selectedIndex),
-                  _buildMenuItem(7, Icons.settings_suggest_rounded, 'Settings', selectedIndex),
+                  _buildDrawerItem(0, Icons.grid_view_rounded, 'Dashboard', selectedIndex),
+                  _buildDrawerItem(1, Icons.hub_outlined, 'Topology', selectedIndex),
+                  _buildDrawerItem(2, Icons.desktop_windows_outlined, 'Devices', selectedIndex),
+                  _buildDrawerItem(3, Icons.history_rounded, 'Scan History', selectedIndex),
+                  _buildDrawerItem(4, Icons.notifications_none_rounded, 'Alerts', selectedIndex, 
+                    badge: alertCount > 0 ? alertCount.toString() : null), 
+                  _buildDrawerItem(5, Icons.analytics_outlined, 'Insights', selectedIndex),
+                  _buildDrawerItem(6, Icons.map_outlined, 'Maps', selectedIndex),
+                  _buildDrawerItem(7, Icons.gpp_maybe_rounded, 'Security Report', selectedIndex),
+                  _buildDrawerItem(8, Icons.person_outline_rounded, 'Profile', selectedIndex),
+                  _buildDrawerItem(9, Icons.settings_outlined, 'Settings', selectedIndex),
                 ],
               ),
             ),
           ),
-          const Divider(indent: 20, endIndent: 20),
+
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 25),
+            child: Divider(color: Colors.black12, thickness: 1),
+          ),
+
+          // Sign Out
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 25, vertical: 10),
             leading: const Icon(Icons.logout_rounded, color: Colors.redAccent),
             title: const Text(
               'Sign Out',
-              style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+              style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 16),
             ),
             onTap: () {
               ref.read(isGuestProvider.notifier).state = false;
-              supabase.signOut();
+              ref.read(supabaseServiceProvider).signOut();
               Navigator.of(context).pushAndRemoveUntil(
                 MaterialPageRoute(builder: (_) => const LoginScreen()),
                 (route) => false,
               );
             },
           ),
-          const SizedBox(height: 10),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildHeader(BuildContext context, dynamic user) {
-    final isGuest = ref.watch(isGuestProvider);
-    final appTheme = Theme.of(context);
-    final metadata = user?.userMetadata ?? {};
-    final firstName = metadata['first_name'] ?? '';
-    final surname = metadata['surname'] ?? '';
-    
-    String displayName = 'Guest Auditor';
-    String displayEmail = 'Scanning active...';
-
-    if (!isGuest && user != null) {
-      displayName = firstName.isNotEmpty ? '$firstName $surname' : (user.email?.split('@')[0] ?? 'Security Auditor');
-      displayEmail = user.email ?? '';
-    }
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(25, 60, 25, 30),
-      decoration: BoxDecoration(
-        color: appTheme.colorScheme.primary.withValues(alpha: 0.05),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Material(
-                elevation: 2,
-                shape: const CircleBorder(),
-                color: Colors.white,
-                child: const Padding(
-                  padding: EdgeInsets.all(2.0),
-                  child: CircleAvatar(
-                    radius: 35,
-                    backgroundColor: Colors.white,
-                    backgroundImage: AssetImage('assets/icon.png'),
-                  ),
-                ),
-              ),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: isGuest ? Colors.grey.withValues(alpha: 0.1) : Colors.orange.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  isGuest ? 'GUEST' : 'PRO',
-                  style: TextStyle(
-                    color: isGuest ? Colors.grey : Colors.orange, 
-                    fontWeight: FontWeight.bold, 
-                    fontSize: 10
-                  ),
-                ),
-              ),
-            ],
-          ),
           const SizedBox(height: 20),
-          Text(
-            displayName,
-            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-          ),
-          Text(
-            displayEmail,
-            style: TextStyle(fontSize: 14, color: appTheme.textTheme.bodySmall?.color),
-          ),
         ],
       ),
     );
   }
 
-  Widget _buildMenuItem(int index, IconData icon, String title, int selectedIndex, {String? badge}) {
-    final isSelected = selectedIndex == index;
-    final appTheme = Theme.of(context);
-    final primaryColor = appTheme.colorScheme.primary;
+  Widget _buildDrawerItem(int index, IconData icon, String title, int selectedIndex, {String? badge}) {
+    final theme = Theme.of(context);
+    final isSelected = index == selectedIndex;
+    final primaryColor = theme.colorScheme.primary;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 4),
       child: InkWell(
         onTap: () {
+          ref.read(navHistoryProvider.notifier).push(index);
           ref.read(navigationProvider.notifier).state = index;
           Navigator.pop(context);
         },
         borderRadius: BorderRadius.circular(15),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
-          decoration: BoxDecoration(
-            color: isSelected ? primaryColor.withValues(alpha: 0.1) : Colors.transparent,
-            borderRadius: BorderRadius.circular(15),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                icon,
-                size: 24,
-                color: isSelected ? primaryColor : Colors.grey,
+        child: Stack(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+              decoration: BoxDecoration(
+                color: isSelected ? primaryColor.withValues(alpha: 0.08) : Colors.transparent,
+                borderRadius: BorderRadius.circular(15),
               ),
-              const SizedBox(width: 20),
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                  color: isSelected ? primaryColor : appTheme.textTheme.bodyLarge?.color,
-                ),
+              child: Row(
+                children: [
+                  Icon(
+                    icon,
+                    size: 24,
+                    color: isSelected ? primaryColor : theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                  ),
+                  const SizedBox(width: 20),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: isSelected ? FontWeight.w900 : FontWeight.w600,
+                      color: isSelected ? primaryColor : theme.colorScheme.onSurface,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (badge != null)
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.redAccent.withValues(alpha: 0.9),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Text(
+                        badge,
+                        style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                ],
               ),
-              const Spacer(),
-              if (badge != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            ),
+            if (isSelected)
+              Positioned(
+                left: 0,
+                top: 12,
+                bottom: 12,
+                child: Container(
+                  width: 4,
                   decoration: BoxDecoration(
-                    color: isSelected ? primaryColor : Colors.redAccent,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    badge,
-                    style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                    color: primaryColor,
+                    borderRadius: const BorderRadius.horizontal(right: Radius.circular(4)),
                   ),
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     );

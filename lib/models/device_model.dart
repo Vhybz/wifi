@@ -26,6 +26,10 @@ class DeviceModel {
   final bool isSynced;
   @HiveField(10)
   final String? macAddress;
+  @HiveField(11)
+  final double estimatedUsageMB;
+  @HiveField(12)
+  final String lastActivityStatus; // 'Active', 'Idle', 'Inactive'
 
   DeviceModel({
     this.id,
@@ -39,6 +43,8 @@ class DeviceModel {
     this.scanId,
     this.isSynced = false,
     this.macAddress,
+    this.estimatedUsageMB = 0.0,
+    this.lastActivityStatus = 'Inactive',
   });
 
   factory DeviceModel.fromJson(Map<String, dynamic> json) {
@@ -54,8 +60,10 @@ class DeviceModel {
           : [],
       deviceType: json['device_type'] ?? 'Generic Device',
       scanId: json['scan_id'],
-      isSynced: json['is_synced'] ?? true, // Remote data is always synced
+      isSynced: json['is_synced'] ?? true,
       macAddress: json['mac_address'],
+      estimatedUsageMB: (json['estimated_usage_mb'] as num?)?.toDouble() ?? 0.0,
+      lastActivityStatus: json['last_activity_status'] ?? 'Inactive',
     );
   }
 
@@ -71,6 +79,8 @@ class DeviceModel {
       'open_ports': openPorts,
       'device_type': deviceType,
       'scan_id': scanId,
+      'estimated_usage_mb': estimatedUsageMB,
+      'last_activity_status': lastActivityStatus,
     };
   }
 
@@ -86,6 +96,8 @@ class DeviceModel {
     String? scanId,
     bool? isSynced,
     String? macAddress,
+    double? estimatedUsageMB,
+    String? lastActivityStatus,
   }) {
     return DeviceModel(
       id: id ?? this.id,
@@ -99,6 +111,8 @@ class DeviceModel {
       scanId: scanId ?? this.scanId,
       isSynced: isSynced ?? this.isSynced,
       macAddress: macAddress ?? this.macAddress,
+      estimatedUsageMB: estimatedUsageMB ?? this.estimatedUsageMB,
+      lastActivityStatus: lastActivityStatus ?? this.lastActivityStatus,
     );
   }
 }

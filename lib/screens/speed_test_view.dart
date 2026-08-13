@@ -1,9 +1,6 @@
 import 'package:flutter/material.dart';
-import 'dart:async';
-import 'package:speed_test_dart/speed_test_dart.dart';
-import 'package:speed_test_dart/classes/server.dart';
+import 'package:flutter_network_speed_test/flutter_network_speed_test.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
 
 class SpeedTestView extends StatefulWidget {
   const SpeedTestView({super.key});
@@ -13,116 +10,14 @@ class SpeedTestView extends StatefulWidget {
 }
 
 class _SpeedTestViewState extends State<SpeedTestView> {
-  final SpeedTestDart speedTest = SpeedTestDart();
-  List<Server> bestServersList = [];
-
   double _downloadRate = 0;
   double _uploadRate = 0;
+  double _ping = 0;
   bool _isTesting = false;
-  String _status = 'Ready to test';
-
-  Future<void> _setBestServers() async {
-    setState(() {
-      _status = 'Finding best servers...';
-      _isTesting = true;
-    });
-    
-    try {
-      final settings = await speedTest.getSettings().timeout(const Duration(seconds: 10));
-      
-      if (settings.servers.isEmpty) {
-        throw Exception('No speed test servers found in settings.');
-      }
-
-      final servers = await speedTest.getBestServers(
-        servers: settings.servers,
-      ).timeout(const Duration(seconds: 10));
-
-      if (servers.isEmpty) {
-        throw Exception('Could not identify best servers for your location.');
-      }
-
-      setState(() {
-        bestServersList = servers;
-        _status = 'Ready to begin';
-      });
-    } catch (e) {
-      setState(() {
-        _status = 'Initialization Error: $e';
-        _isTesting = false;
-      });
-      debugPrint('Speed Test Init Error: $e');
-    }
-  }
-
-  Future<void> _startTest() async {
-    final connectivityResults = await Connectivity().checkConnectivity();
-    if (connectivityResults.contains(ConnectivityResult.none)) {
-      setState(() {
-        _status = 'Error: No internet connection';
-      });
-      return;
-    }
-
-    setState(() {
-      _isTesting = true;
-      _downloadRate = 0;
-      _uploadRate = 0;
-      _status = 'Connecting...';
-    });
-
-    try {
-      if (bestServersList.isEmpty) {
-        await _setBestServers();
-      }
-
-      if (bestServersList.isEmpty) {
-        setState(() {
-          _status = 'Connection failed: No servers reachable';
-          _isTesting = false;
-        });
-        return;
-      }
-
-      // Test Download
-      setState(() {
-        _status = 'Testing Download Speed...';
-      });
-      final downloadRate = await speedTest.testDownloadSpeed(
-        servers: bestServersList,
-      ).timeout(const Duration(seconds: 30));
-
-      setState(() {
-        _downloadRate = downloadRate;
-        _status = 'Testing Upload Speed...';
-      });
-
-      // Test Upload
-      final uploadRate = await speedTest.testUploadSpeed(
-        servers: bestServersList,
-      ).timeout(const Duration(seconds: 30));
-
-      setState(() {
-        _uploadRate = uploadRate;
-        _status = 'Test Complete';
-        _isTesting = false;
-      });
-    } catch (e) {
-      String errorMessage = e.toString();
-      if (e is TimeoutException) {
-        errorMessage = 'Test timed out. Check your connection.';
-      }
-      
-      setState(() {
-        _status = 'Error: $errorMessage';
-        _isTesting = false;
-      });
-      debugPrint('Speed Test Error: $e');
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
+    final speedTestState = SpeedTestProvider.of(context);
     final primaryColor = Theme.of(context).colorScheme.primary;
 
     return Scaffold(
@@ -130,45 +25,61 @@ class _SpeedTestViewState extends State<SpeedTestView> {
         title: const Text('Internet Speed Test'),
         centerTitle: true,
       ),
-      body: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.all(25.0),
-          child: Column(
-            children: [
-              const SizedBox(height: 20),
-              _buildSpeedGauge(primaryColor),
-              const SizedBox(height: 40),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      body: StreamBuilder<ProgressData>(
+        stream: speedTestState.progressStream,
+        builder: (context, snapshot) {
+          final progress = snapshot.data;
+          
+          if (progress != null) {
+             if (progress.type == SpeedTestType.download) {
+               _downloadRate = progress.speed;
+             } else if (progress.type == SpeedTestType.upload) {
+               _uploadRate = progress.speed;
+             } else if (progress.type == SpeedTestType.ping) {
+               _ping = progress.speed;
+             }
+          }
+
+          return SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.all(25.0),
+              child: Column(
                 children: [
-                  _buildResultCard('DOWNLOAD', _downloadRate.toStringAsFixed(1), 'Mbps', Icons.arrow_downward_rounded, Colors.blue),
-                  _buildResultCard('UPLOAD', _uploadRate.toStringAsFixed(1), 'Mbps', Icons.arrow_upward_rounded, Colors.green),
+                  const SizedBox(height: 20),
+                  _buildSpeedGauge(primaryColor, progress),
+                  const SizedBox(height: 40),
+                  // Triple Results
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      _buildResultCard('PING', _ping.toStringAsFixed(0), 'ms', Icons.timer_rounded, Colors.orange),
+                      _buildResultCard('DOWNLOAD', _downloadRate.toStringAsFixed(1), 'Mbps', Icons.arrow_downward_rounded, Colors.blue),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  Center(
+                    child: _buildResultCard('UPLOAD', _uploadRate.toStringAsFixed(1), 'Mbps', Icons.arrow_upward_rounded, Colors.green, fullWidth: true),
+                  ),
+                  const SizedBox(height: 40),
+                  _buildActionButton(primaryColor, speedTestState),
+                  const SizedBox(height: 30),
+                  _buildInfoCard(primaryColor),
                 ],
               ),
-              const SizedBox(height: 40),
-              Text(
-                _status,
-                style: const TextStyle(color: Colors.grey, fontSize: 16),
-              ),
-              const SizedBox(height: 40),
-              _buildActionButton(primaryColor),
-              const SizedBox(height: 30),
-              _buildInfoCard(primaryColor),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
 
-  Widget _buildSpeedGauge(Color primaryColor) {
+  Widget _buildSpeedGauge(Color primaryColor, ProgressData? progress) {
     double displayValue = 0;
-    if (_isTesting) {
-      if (_status.contains('Download')) {
-        displayValue = _downloadRate;
-      } else if (_status.contains('Upload')) {
-        displayValue = _uploadRate;
-      }
+    String unit = 'Mbps';
+    
+    if (progress != null) {
+      displayValue = progress.speed;
+      if (progress.type == SpeedTestType.ping) unit = 'ms';
     } else {
       displayValue = _downloadRate > 0 ? _downloadRate : 0;
     }
@@ -178,29 +89,32 @@ class _SpeedTestViewState extends State<SpeedTestView> {
       height: 250,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        border: Border.all(color: primaryColor.withValues(alpha: 0.1), width: 15),
+        border: Border.all(color: primaryColor.withValues(alpha: 0.1), width: 12),
+        boxShadow: [
+          BoxShadow(color: primaryColor.withValues(alpha: 0.05), blurRadius: 30, spreadRadius: 5),
+        ],
       ),
       child: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(
-              displayValue.toStringAsFixed(1),
+              displayValue.toStringAsFixed(displayValue >= 100 ? 0 : 1),
               style: GoogleFonts.jetBrainsMono(
-                fontSize: 48,
+                fontSize: 54,
                 fontWeight: FontWeight.bold,
                 color: primaryColor,
               ),
             ),
-            const Text(
-              'Mbps',
-              style: TextStyle(color: Colors.grey, fontSize: 18),
+            Text(
+              unit,
+              style: const TextStyle(color: Colors.grey, fontSize: 18, fontWeight: FontWeight.bold),
             ),
-            if (_isTesting)
+            if (progress != null)
               const Padding(
-                padding: EdgeInsets.only(top: 15),
+                padding: EdgeInsets.only(top: 20),
                 child: SizedBox(
-                  width: 120,
+                  width: 80,
                   child: LinearProgressIndicator(minHeight: 2),
                 ),
               ),
@@ -210,13 +124,14 @@ class _SpeedTestViewState extends State<SpeedTestView> {
     );
   }
 
-  Widget _buildResultCard(String label, String value, String unit, IconData icon, Color color) {
+  Widget _buildResultCard(String label, String value, String unit, IconData icon, Color color, {bool fullWidth = false}) {
     return Container(
-      width: (MediaQuery.of(context).size.width - 70) / 2,
+      width: fullWidth ? double.infinity : (MediaQuery.of(context).size.width - 70) / 2,
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(25),
+        border: Border.all(color: color.withValues(alpha: 0.1), width: 1),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.05),
@@ -243,7 +158,10 @@ class _SpeedTestViewState extends State<SpeedTestView> {
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
-              Text(value, style: GoogleFonts.jetBrainsMono(fontSize: 24, fontWeight: FontWeight.bold)),
+              Text(
+                (value == '0' || value == '0.0') && _isTesting ? '...' : value, 
+                style: GoogleFonts.jetBrainsMono(fontSize: 24, fontWeight: FontWeight.bold)
+              ),
               const SizedBox(width: 4),
               Text(unit, style: const TextStyle(fontSize: 10, color: Colors.grey)),
             ],
@@ -253,23 +171,29 @@ class _SpeedTestViewState extends State<SpeedTestView> {
     );
   }
 
-  Widget _buildActionButton(Color primaryColor) {
+  Widget _buildActionButton(Color primaryColor, SpeedTestProviderState speedTestState) {
     return SizedBox(
       width: double.infinity,
       height: 65,
       child: ElevatedButton(
-        onPressed: _isTesting ? null : _startTest,
+        onPressed: () {
+          setState(() {
+            _isTesting = true;
+            _downloadRate = 0;
+            _uploadRate = 0;
+            _ping = 0;
+          });
+          speedTestState.startTest();
+        },
         style: ElevatedButton.styleFrom(
-          backgroundColor: _status.contains('Error') ? Colors.redAccent : primaryColor,
+          backgroundColor: primaryColor,
           foregroundColor: Colors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           elevation: 0,
         ),
-        child: Text(
-          _isTesting 
-              ? 'TESTING...' 
-              : (_status.contains('Error') ? 'RETRY TEST' : 'START SPEED TEST'),
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, letterSpacing: 1.2),
+        child: const Text(
+          'START SPEED AUDIT',
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, letterSpacing: 1.2),
         ),
       ),
     );

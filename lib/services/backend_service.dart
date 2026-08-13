@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/device_model.dart';
@@ -74,11 +75,11 @@ class BackendService {
       if (response.statusCode == 200) {
         return RemoteAnalysisReport.fromJson(jsonDecode(response.body));
       } else {
-        print('Backend error: ${response.statusCode}');
+        debugPrint('Backend error: ${response.statusCode}');
         return null;
       }
     } catch (e) {
-      print('Backend connection failed: $e');
+      debugPrint('Backend connection failed: $e');
       return null;
     }
   }
