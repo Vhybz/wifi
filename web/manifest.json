@@ -1,6 +1,6 @@
 {
-    "name": "Wi-Fi Analyzer",
-    "short_name": "Wi-Fi Analyzer",
+    "name": "wifi",
+    "short_name": "wifi",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

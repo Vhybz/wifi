@@ -22,6 +22,8 @@ class ScanModel {
   final double? longitude;
   @HiveField(8)
   final bool isSynced;
+  @HiveField(9)
+  final int riskScore;
 
   ScanModel({
     this.id,
@@ -33,6 +35,7 @@ class ScanModel {
     this.latitude,
     this.longitude,
     this.isSynced = false,
+    this.riskScore = 100,
   });
 
   factory ScanModel.fromJson(Map<String, dynamic> json) {
@@ -45,7 +48,8 @@ class ScanModel {
       scanName: json['scan_name'],
       latitude: (json['latitude'] as num?)?.toDouble(),
       longitude: (json['longitude'] as num?)?.toDouble(),
-      isSynced: json['is_synced'] ?? true, // Remote data is always synced
+      isSynced: json['is_synced'] ?? true, 
+      riskScore: json['risk_score'] ?? 100,
     );
   }
 
@@ -59,6 +63,7 @@ class ScanModel {
       'scan_name': scanName,
       'latitude': latitude,
       'longitude': longitude,
+      'risk_score': riskScore,
     };
   }
 
@@ -72,6 +77,7 @@ class ScanModel {
     double? latitude,
     double? longitude,
     bool? isSynced,
+    int? riskScore,
   }) {
     return ScanModel(
       id: id ?? this.id,
@@ -83,6 +89,7 @@ class ScanModel {
       latitude: latitude ?? this.latitude,
       longitude: longitude ?? this.longitude,
       isSynced: isSynced ?? this.isSynced,
+      riskScore: riskScore ?? this.riskScore,
     );
   }
 }

@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:google_fonts/google_fonts.dart';
 import '../core/providers.dart';
+import '../core/error_utils.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -21,6 +23,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   late TextEditingController _emailController;
 
   bool _isLoading = false;
+  bool _isEditMode = false;
   String? _avatarUrl;
 
   @override
@@ -74,7 +77,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Upload failed: $e'), backgroundColor: Colors.redAccent),
+            SnackBar(
+              content: Text(ErrorUtils.getFriendlyAuthErrorMessage(e)),
+              backgroundColor: Colors.redAccent,
+            ),
           );
         }
       } finally {
@@ -131,18 +137,30 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       );
 
       if (mounted) {
+        setState(() => _isEditMode = false);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Profile updated successfully!'),
             backgroundColor: Colors.green,
           ),
         );
-        Navigator.pop(context);
+        
+        // Only pop if we are in a pushed route (e.g. from Settings)
+        if (Navigator.of(context).canPop()) {
+          Navigator.pop(context);
+        } else {
+          // If we are in the main HomeScreen tab, return to Dashboard
+          ref.read(navHistoryProvider.notifier).push(0);
+          ref.read(navigationProvider.notifier).state = 0;
+        }
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.redAccent),
+          SnackBar(
+            content: Text(ErrorUtils.getFriendlyAuthErrorMessage(e)),
+            backgroundColor: Colors.redAccent,
+          ),
         );
       }
     } finally {
@@ -154,121 +172,298 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   Widget build(BuildContext context) {
     final themeData = ref.watch(themeProvider);
     final primaryColor = themeData.primaryColor;
+    final theme = Theme.of(context);
+    final scansAsync = ref.watch(scansStreamProvider);
+    final devicesAsync = ref.watch(devicesStreamProvider);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Edit Profile'),
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24.0),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            children: [
-              Center(
-                child: Stack(
-                  children: [
-                    CircleAvatar(
-                      radius: 60,
-                      backgroundColor: primaryColor.withValues(alpha: 0.1),
-                      backgroundImage: _avatarUrl != null ? NetworkImage(_avatarUrl!) : null,
-                      child: _avatarUrl == null 
-                          ? Icon(Icons.person, color: primaryColor, size: 70)
-                          : null,
-                    ),
-                    Positioned(
-                      bottom: 0,
-                      right: 0,
-                      child: GestureDetector(
-                        onTap: _isLoading ? null : _pickImage,
-                        child: CircleAvatar(
-                          backgroundColor: primaryColor,
-                          radius: 20,
-                          child: _isLoading 
-                              ? const SizedBox(
-                                  width: 20, 
-                                  height: 20, 
-                                  child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)
-                                )
-                              : const Icon(Icons.camera_alt, color: Colors.white, size: 20),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 40),
-              
-              TextFormField(
-                controller: _emailController,
-                decoration: const InputDecoration(
-                  labelText: 'Email Address',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.email_outlined),
-                  filled: true,
-                ),
-                readOnly: true,
-                style: const TextStyle(color: Colors.grey),
-              ),
-              const SizedBox(height: 20),
-
-              TextFormField(
-                controller: _usernameController,
-                decoration: const InputDecoration(
-                  labelText: 'Display Name',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.person_outline),
-                ),
-                validator: (value) => (value == null || value.isEmpty) ? 'Required' : null,
-              ),
-              const SizedBox(height: 20),
-
-              TextFormField(
-                controller: _phoneController,
-                decoration: const InputDecoration(
-                  labelText: 'Phone Number',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.phone_outlined),
-                ),
-                keyboardType: TextInputType.phone,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                validator: (value) => (value == null || value.isEmpty) ? 'Required' : null,
-              ),
-              const SizedBox(height: 20),
-
-              TextFormField(
-                controller: _dobController,
-                readOnly: true,
-                decoration: const InputDecoration(
-                  labelText: 'Date of Birth',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.calendar_today_outlined),
-                ),
-                onTap: () => _selectDate(context, primaryColor),
-                validator: (value) => (value == null || value.isEmpty) ? 'Required' : null,
-              ),
-              const SizedBox(height: 40),
-
-              if (_isLoading)
-                CircularProgressIndicator(color: primaryColor)
+      backgroundColor: theme.scaffoldBackgroundColor,
+      body: CustomScrollView(
+        slivers: [
+          // Stylish Header
+          SliverAppBar(
+            expandedHeight: 200.0,
+            floating: false,
+            pinned: true,
+            backgroundColor: primaryColor,
+            elevation: 0,
+            actions: [
+              if (!_isEditMode)
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: IconButton(
+                    icon: const Icon(Icons.edit_rounded, color: Colors.white),
+                    onPressed: () => setState(() => _isEditMode = true),
+                    tooltip: 'Edit Profile',
+                  ),
+                )
               else
-                SizedBox(
-                  width: double.infinity,
-                  height: 55,
-                  child: ElevatedButton(
-                    onPressed: _handleUpdate,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: primaryColor,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(15),
-                      ),
-                    ),
-                    child: const Text('SAVE CHANGES', style: TextStyle(fontWeight: FontWeight.bold)),
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: IconButton(
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                    onPressed: () => setState(() => _isEditMode = false),
+                    tooltip: 'Cancel',
                   ),
                 ),
             ],
+            flexibleSpace: FlexibleSpaceBar(
+              background: Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      primaryColor,
+                      primaryColor.withValues(alpha: 0.8),
+                    ],
+                  ),
+                ),
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 40),
+                    child: Stack(
+                      children: [
+                        Container(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 4),
+                            boxShadow: const [
+                              BoxShadow(color: Colors.black26, blurRadius: 10, offset: Offset(0, 5)),
+                            ],
+                          ),
+                          child: CircleAvatar(
+                            radius: 55,
+                            backgroundColor: Colors.white,
+                            backgroundImage: (_avatarUrl != null && _avatarUrl!.isNotEmpty) 
+                                ? NetworkImage(_avatarUrl!) 
+                                : null,
+                            child: (_avatarUrl == null || _avatarUrl!.isEmpty) 
+                                ? Icon(Icons.person_rounded, color: primaryColor, size: 60)
+                                : null,
+                          ),
+                        ),
+                        Positioned(
+                          bottom: 0,
+                          right: 0,
+                          child: GestureDetector(
+                            onTap: _isLoading ? null : _pickImage,
+                            child: CircleAvatar(
+                              backgroundColor: Colors.white,
+                              radius: 18,
+                              child: _isLoading 
+                                  ? SizedBox(
+                                      width: 15, 
+                                      height: 15, 
+                                      child: CircularProgressIndicator(color: primaryColor, strokeWidth: 2)
+                                    )
+                                  : Icon(Icons.camera_alt_rounded, color: primaryColor, size: 18),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
+
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(25, 30, 25, 40),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Account Stats Card
+                    Row(
+                      children: [
+                        _buildStatBox(
+                          context, 
+                          'Scans', 
+                          scansAsync.when(data: (s) => s.length.toString(), loading: () => '...', error: (err, stack) => '0'),
+                          Icons.radar_rounded
+                        ),
+                        const SizedBox(width: 15),
+                        _buildStatBox(
+                          context, 
+                          'Devices', 
+                          devicesAsync.when(data: (d) => d.length.toString(), loading: () => '...', error: (err, stack) => '0'),
+                          Icons.devices_other_rounded
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 35),
+                    
+                    _buildSectionHeader(context, 'PERSONAL INFORMATION'),
+                    const SizedBox(height: 15),
+                    
+                    _buildInputField(
+                      label: 'Full Name',
+                      controller: _usernameController,
+                      icon: Icons.person_outline_rounded,
+                      readOnly: !_isEditMode,
+                      validator: (value) => (value == null || value.isEmpty) ? 'Required' : null,
+                    ),
+                    const SizedBox(height: 15),
+                    _buildInputField(
+                      label: 'Phone Number',
+                      controller: _phoneController,
+                      icon: Icons.phone_android_rounded,
+                      keyboardType: TextInputType.phone,
+                      readOnly: !_isEditMode,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      validator: (value) => (value == null || value.isEmpty) ? 'Required' : null,
+                    ),
+                    const SizedBox(height: 15),
+                    _buildInputField(
+                      label: 'Date of Birth',
+                      controller: _dobController,
+                      icon: Icons.cake_outlined,
+                      readOnly: true,
+                      onTap: _isEditMode ? () => _selectDate(context, primaryColor) : null,
+                    ),
+                    
+                    const SizedBox(height: 35),
+                    _buildSectionHeader(context, 'SECURITY'),
+                    const SizedBox(height: 15),
+                    
+                    _buildInputField(
+                      label: 'Email Address',
+                      controller: _emailController,
+                      icon: Icons.alternate_email_rounded,
+                      readOnly: true,
+                      enabled: false,
+                    ),
+                    
+                    const SizedBox(height: 45),
+                    
+                    if (_isEditMode) ...[
+                      if (_isLoading)
+                        const Center(child: CircularProgressIndicator())
+                      else
+                        SizedBox(
+                          width: double.infinity,
+                          height: 60,
+                          child: ElevatedButton(
+                            onPressed: _handleUpdate,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: primaryColor,
+                              foregroundColor: Colors.white,
+                              elevation: 8,
+                              shadowColor: primaryColor.withValues(alpha: 0.4),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                            ),
+                            child: const Text(
+                              'SAVE CHANGES', 
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, letterSpacing: 1.2)
+                            ),
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatBox(BuildContext context, String label, String value, IconData icon) {
+    final theme = Theme.of(context);
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: theme.cardColor,
+          borderRadius: BorderRadius.circular(25),
+          boxShadow: const [
+            BoxShadow(color: Colors.black12, blurRadius: 10, offset: Offset(0, 5)),
+          ],
+        ),
+        child: Column(
+          children: [
+            Icon(icon, color: theme.colorScheme.primary.withValues(alpha: 0.6), size: 24),
+            const SizedBox(height: 8),
+            Text(
+              value,
+              style: GoogleFonts.jetBrainsMono(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
+            Text(
+              label,
+              style: TextStyle(color: theme.disabledColor, fontSize: 12, fontWeight: FontWeight.w500),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionHeader(BuildContext context, String title) {
+    return Text(
+      title,
+      style: TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w900,
+        color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.7),
+        letterSpacing: 1.5,
+      ),
+    );
+  }
+
+  Widget _buildInputField({
+    required String label,
+    required TextEditingController controller,
+    required IconData icon,
+    bool readOnly = false,
+    bool enabled = true,
+    VoidCallback? onTap,
+    TextInputType? keyboardType,
+    List<TextInputFormatter>? inputFormatters,
+    String? Function(String?)? validator,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: enabled ? Colors.transparent : Colors.black.withValues(alpha: 0.02),
+        borderRadius: BorderRadius.circular(15),
+      ),
+      child: TextFormField(
+        controller: controller,
+        readOnly: readOnly,
+        enabled: enabled,
+        onTap: onTap,
+        keyboardType: keyboardType,
+        inputFormatters: inputFormatters,
+        validator: validator,
+        style: const TextStyle(fontWeight: FontWeight.w600),
+        decoration: InputDecoration(
+          labelText: label,
+          prefixIcon: Icon(icon, size: 22),
+          filled: true,
+          fillColor: Colors.white.withValues(alpha: 0.05),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(15),
+            borderSide: BorderSide(color: Colors.grey.withValues(alpha: 0.2)),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(15),
+            borderSide: BorderSide(color: Colors.grey.withValues(alpha: 0.1)),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(15),
+            borderSide: const BorderSide(color: Colors.blueAccent, width: 2),
+          ),
+          labelStyle: const TextStyle(fontWeight: FontWeight.normal),
         ),
       ),
     );

@@ -22,35 +22,43 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
   }
 
   Future<void> _checkState() async {
-    // Small delay to show the beautiful animation
-    await Future.delayed(const Duration(seconds: 3)); 
-    
-    if (!mounted) return;
+    try {
+      await Future.delayed(const Duration(seconds: 3)); 
+      
+      if (!mounted) return;
 
-    final permissions = ref.read(permissionServiceProvider);
-    await permissions.requestInitialPermissions();
+      final permissions = ref.read(permissionServiceProvider);
+      await permissions.requestInitialPermissions();
 
-    if (!mounted) return;
+      if (!mounted) return;
 
-    final supabase = ref.read(supabaseServiceProvider);
-    final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
+      final supabase = ref.read(supabaseServiceProvider);
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
 
-    final onboardingDone = prefs.getBool('onboarding_done') ?? false;
+      final onboardingDone = prefs.getBool('onboarding_done') ?? false;
 
-    Widget nextScreen;
-    if (!onboardingDone) {
-      nextScreen = const OnboardingScreen();
-    } else if (supabase.currentUser == null) {
-      nextScreen = const LoginScreen();
-    } else {
-      nextScreen = const HomeScreen();
-    }
+      Widget nextScreen;
+      if (!onboardingDone) {
+        nextScreen = const OnboardingScreen();
+      } else if (supabase.currentUser == null) {
+        nextScreen = const LoginScreen();
+      } else {
+        nextScreen = const HomeScreen();
+      }
 
-    if (mounted) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => nextScreen),
-      );
+      if (mounted) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => nextScreen),
+        );
+      }
+    } catch (e) {
+      debugPrint('Error during splash initialization: $e');
+      if (mounted) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const LoginScreen()),
+        );
+      }
     }
   }
 
@@ -82,16 +90,16 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
                 child: const Padding(
                   padding: EdgeInsets.all(4.0),
                   child: CircleAvatar(
-                    radius: 70,
+                    radius: 85,
                     backgroundColor: Colors.white,
-                    backgroundImage: AssetImage('assets/icon.png'),
+                    backgroundImage: AssetImage('assets/sni.png'),
                   ),
                 ),
               ),
             ),
             const SizedBox(height: 32),
             Text(
-              'Wi-Fi Security Auditor',
+              'SecureNet',
               style: theme.textTheme.headlineMedium?.copyWith(
                     color: theme.colorScheme.onSurface,
                     fontWeight: FontWeight.bold,
@@ -104,7 +112,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
             Text(
               'Initializing Secure Scan...',
               style: theme.textTheme.bodySmall?.copyWith(
-                color: Colors.grey,
                 letterSpacing: 1.5,
               ),
             ),
@@ -184,12 +191,9 @@ class WifiPainter extends CustomPainter {
     final double centerX = size.width / 2;
     final double bottomY = size.height - 5;
 
-    // Draw the dot
     canvas.drawCircle(Offset(centerX, bottomY), 3, paint..style = PaintingStyle.fill);
 
-    // Draw the arcs
     for (int i = 1; i <= 3; i++) {
-      // Calculate opacity for sequential pulse
       double opacity = 0.0;
       double start = (i - 1) * 0.2;
       double end = start + 0.4;
@@ -200,7 +204,6 @@ class WifiPainter extends CustomPainter {
         opacity = 1.0 - (animationValue - end) / (1.0 - end);
       }
       
-      // Keep it within 0-1
       opacity = opacity.clamp(0.1, 1.0);
       
       final arcPaint = Paint()
@@ -212,11 +215,10 @@ class WifiPainter extends CustomPainter {
       double radius = i * 14.0;
       Rect rect = Rect.fromCircle(center: Offset(centerX, bottomY), radius: radius);
       
-      // Draw 60 degree arc centered at the top
       canvas.drawArc(
         rect,
-        -math.pi * 0.5 - math.pi * 0.25, // Start angle
-        math.pi * 0.5, // Sweep angle
+        -math.pi * 0.5 - math.pi * 0.25, 
+        math.pi * 0.5, 
         false,
         arcPaint,
       );

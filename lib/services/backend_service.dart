@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/device_model.dart';
@@ -7,12 +8,14 @@ class RemoteSecurityFinding {
   final String description;
   final String severity;
   final String advice;
+  final String? vendor;
 
   RemoteSecurityFinding({
     required this.title,
     required this.description,
     required this.severity,
     required this.advice,
+    this.vendor,
   });
 
   factory RemoteSecurityFinding.fromJson(Map<String, dynamic> json) {
@@ -21,6 +24,7 @@ class RemoteSecurityFinding {
       description: json['description'],
       severity: json['severity'],
       advice: json['advice'],
+      vendor: json['vendor'],
     );
   }
 }
@@ -60,6 +64,7 @@ class BackendService {
         body: jsonEncode({
           'devices': devices.map((d) => {
             'ip_address': d.ipAddress,
+            'mac_address': d.macAddress,
             'device_name': d.deviceName,
             'open_ports': d.openPorts,
             'device_type': d.deviceType,
@@ -70,11 +75,11 @@ class BackendService {
       if (response.statusCode == 200) {
         return RemoteAnalysisReport.fromJson(jsonDecode(response.body));
       } else {
-        print('Backend error: ${response.statusCode}');
+        debugPrint('Backend error: ${response.statusCode}');
         return null;
       }
     } catch (e) {
-      print('Backend connection failed: $e');
+      debugPrint('Backend connection failed: $e');
       return null;
     }
   }

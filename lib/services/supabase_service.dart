@@ -59,6 +59,7 @@ class SupabaseService {
   }
 
   Future<void> signOut() async {
+    await _hive?.clearCache();
     await _client.auth.signOut();
   }
 
@@ -95,6 +96,17 @@ class SupabaseService {
     await _client.from(AppConstants.devicesTable).delete().eq('id', deviceId);
   }
 
+  Future<void> deleteDevices(List<String> deviceIds) async {
+    if (deviceIds.isEmpty) return;
+    await _client.from(AppConstants.devicesTable).delete().inFilter('id', deviceIds);
+  }
+
+  Future<void> clearAllDevices() async {
+    final user = currentUser;
+    if (user == null) return;
+    await _client.from(AppConstants.devicesTable).delete().eq('user_id', user.id);
+  }
+
   Future<ScanModel?> saveScan(ScanModel scan) async {
     try {
       final response = await _client
@@ -107,6 +119,21 @@ class SupabaseService {
       debugPrint('Supabase saveScan error: $e');
       rethrow;
     }
+  }
+
+  Future<void> deleteScan(String id) async {
+    await _client.from(AppConstants.scansTable).delete().eq('id', id);
+  }
+
+  Future<void> deleteScans(List<String> ids) async {
+    if (ids.isEmpty) return;
+    await _client.from(AppConstants.scansTable).delete().inFilter('id', ids);
+  }
+
+  Future<void> clearAllScans() async {
+    final user = currentUser;
+    if (user == null) return;
+    await _client.from(AppConstants.scansTable).delete().eq('user_id', user.id);
   }
 
   // Security Risk Reports
@@ -155,19 +182,24 @@ class SupabaseService {
     if (user == null) return null;
 
     try {
-      final fileExt = fileName.split('.').last;
+      final fileExt = fileName.split('.').last.toLowerCase();
+      final mimeType = fileExt == 'png' ? 'image/png' : 'image/jpeg';
       final path = '${user.id}/avatar_${DateTime.now().millisecondsSinceEpoch}.$fileExt';
       
       // Upload to 'avatars' bucket
       await _client.storage.from('avatars').uploadBinary(
         path, 
         bytes,
-        fileOptions: const FileOptions(cacheControl: '3600', upsert: true),
+        fileOptions: FileOptions(
+          cacheControl: '3600', 
+          upsert: true,
+          contentType: mimeType,
+        ),
       );
       
       final url = _client.storage.from('avatars').getPublicUrl(path);
       
-      // Update user metadata
+      // Update user metadata immediately so UI can react
       await _client.auth.updateUser(UserAttributes(data: {'avatar_url': url}));
       
       return url;

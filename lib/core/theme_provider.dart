@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 
 class ThemeProvider extends ChangeNotifier {
+  final dynamic _hive;
   ThemeMode _themeMode = ThemeMode.light;
-  Color _primaryColor = const Color(0xFF9575CD); // Default Purple
+  Color _primaryColor;
+
+  ThemeProvider(this._hive) : _primaryColor = Color(_hive.getThemeColor());
 
   ThemeMode get themeMode => _themeMode;
   Color get primaryColor => _primaryColor;
@@ -16,6 +19,7 @@ class ThemeProvider extends ChangeNotifier {
 
   void setPrimaryColor(Color color) {
     _primaryColor = color;
+    _hive.setThemeColor(color.toARGB32());
     notifyListeners();
   }
 }

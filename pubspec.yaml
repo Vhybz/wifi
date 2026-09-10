@@ -1,4 +1,4 @@
-name: wifi_analyzer
+name: wifi
 description: "A new Flutter project."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
@@ -34,7 +34,7 @@ dependencies:
   cupertino_icons: ^1.0.8
   network_info_plus: ^6.0.0
   connectivity_plus: ^6.0.3
-  dart_ping: ^8.0.0
+  dart_ping: ^9.0.1
   supabase_flutter: ^2.5.8
   flutter_riverpod: ^2.5.1
   shared_preferences: ^2.2.2
@@ -53,6 +53,15 @@ dependencies:
   uuid: ^4.3.3
   speed_test_dart: ^1.0.5
   http: ^1.2.1
+  flutter_map: 8.3.1
+  flutter_staggered_animations: ^1.0.0
+  latlong2: 0.10.1
+  device_info_plus: ^10.1.0
+  workmanager: ^0.10.0
+  graphview: ^1.2.0
+  cached_network_image: ^3.3.1
+  flutter_network_speed_test: any
+  wifi_scan: ^0.4.1+2
 
 dev_dependencies:
   flutter_test:
@@ -81,6 +90,9 @@ flutter:
 
   assets:
     - assets/icon.png
+    - assets/icon1.png
+    - assets/sni.png
+    - assets/lotties/
     - assets/.env
 
   # An image asset can refer to one or more resolution-specific "variants", see
@@ -112,5 +124,5 @@ flutter:
 flutter_launcher_icons:
   android: "launcher_icon"
   ios: true
-  image_path: "assets/icon.png"
+  image_path: "assets/icon1.png"
   min_sdk_android: 21
