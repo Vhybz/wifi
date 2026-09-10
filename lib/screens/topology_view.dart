@@ -14,9 +14,11 @@ class TopologyView extends ConsumerStatefulWidget {
   ConsumerState<TopologyView> createState() => _TopologyViewState();
 }
 
-class _TopologyViewState extends ConsumerState<TopologyView> with SingleTickerProviderStateMixin {
+class _TopologyViewState extends ConsumerState<TopologyView> with TickerProviderStateMixin {
   late TransformationController _transformationController;
   late AnimationController _pulseController;
+  late AnimationController _centerController;
+  Animation<Matrix4>? _centerAnimation;
   bool _isCentered = false;
 
   @override
@@ -27,19 +29,57 @@ class _TopologyViewState extends ConsumerState<TopologyView> with SingleTickerPr
       vsync: this,
       duration: const Duration(seconds: 2),
     )..repeat(reverse: true);
+    
+    _centerController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 600),
+    );
+    
+    _centerController.addListener(() {
+      if (_centerAnimation != null) {
+        _transformationController.value = _centerAnimation!.value;
+      }
+    });
   }
 
   @override
   void dispose() {
     _transformationController.dispose();
     _pulseController.dispose();
+    _centerController.dispose();
     super.dispose();
+  }
+
+  void _animateToCenter() {
+    final screenWidth = MediaQuery.of(context).size.width;
+    final screenHeight = MediaQuery.of(context).size.height;
+    const double canvasSize = 3000.0;
+    const Offset center = Offset(canvasSize / 2, canvasSize / 2);
+    
+    final double initialScale = 0.7;
+    final x = (screenWidth / 2) - (center.dx * initialScale);
+    final y = (screenHeight / 2) - (center.dy * initialScale);
+    
+    final targetMatrix = Matrix4.identity()
+      ..setTranslationRaw(x, y, 0)
+      ..scaleByDouble(initialScale, initialScale, 1.0, 1.0);
+
+    _centerAnimation = Matrix4Tween(
+      begin: _transformationController.value,
+      end: targetMatrix,
+    ).animate(CurvedAnimation(
+      parent: _centerController,
+      curve: Curves.easeInOutCubic,
+    ));
+
+    _centerController.forward(from: 0);
   }
 
   @override
   Widget build(BuildContext context) {
     final devicesAsync = ref.watch(devicesStreamProvider);
     final scansAsync = ref.watch(scansStreamProvider);
+    final selectedScanId = ref.watch(topologySelectedScanIdProvider);
     final theme = Theme.of(context);
 
     return Scaffold(
@@ -50,25 +90,39 @@ class _TopologyViewState extends ConsumerState<TopologyView> with SingleTickerPr
           data: (scans) {
             if (scans.isEmpty) return _buildEmptyState(theme);
             
-            final latestScan = scans.reduce((a, b) => a.scanTime.isAfter(b.scanTime) ? a : b);
+            // Sort scans by time descending
+            final sortedScans = List.from(scans)..sort((a, b) => b.scanTime.compareTo(a.scanTime));
+            final latestScan = sortedScans.first;
+            final currentScan = scans.firstWhere((s) => s.id == selectedScanId, orElse: () => latestScan);
   
             return devicesAsync.when(
               data: (allDevices) {
                 //Resilient filtering: try matching by scanId, fallback to latest seen if no scanId found
-                List<DeviceModel> devices = allDevices.where((d) => d.scanId == latestScan.id).toList();
+                List<DeviceModel> devices = allDevices.where((d) => d.scanId == currentScan.id).toList();
                 
-                // If filtering by scanId yields nothing (maybe ID mismatch), show all devices seen recently
+                // Fallback 1: Match by scanTime proximity
                 if (devices.isEmpty) {
                   devices = allDevices.where((d) => 
-                    d.lastSeen.difference(latestScan.scanTime).inMinutes.abs() < 5
+                    d.lastSeen.difference(currentScan.scanTime).inMinutes.abs() < 10
                   ).toList();
+                }
+
+                // Fallback 2: If this is the latest scan and we still have nothing, 
+                // show everything in the box as a "Current State" topology.
+                if (devices.isEmpty && currentScan.id == latestScan.id) {
+                  devices = allDevices;
                 }
   
                 if (devices.isEmpty) {
-                  return _buildEmptyState(theme, 'No devices found for this scan session.');
+                  return Stack(
+                    children: [
+                      _buildEmptyState(theme, 'No device records found for this topology.'),
+                      _buildScanSelector(theme, sortedScans, currentScan.id),
+                    ],
+                  );
                 }
   
-                return _buildNetworkCanvas(context, devices, theme, latestScan);
+                return _buildNetworkCanvas(context, devices, theme, currentScan, sortedScans);
               },
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (err, _) => Center(child: Text('Device Error: $err')),
@@ -81,7 +135,7 @@ class _TopologyViewState extends ConsumerState<TopologyView> with SingleTickerPr
     );
   }
 
-  Widget _buildNetworkCanvas(BuildContext context, List<DeviceModel> devices, ThemeData theme, dynamic latestScan) {
+  Widget _buildNetworkCanvas(BuildContext context, List<DeviceModel> devices, ThemeData theme, dynamic currentScan, List<dynamic> allScans) {
     // 1. Separate Router from Nodes
     final DeviceModel router = devices.firstWhere(
       (d) => d.deviceType.toLowerCase().contains('router') || d.ipAddress.endsWith('.1'),
@@ -97,19 +151,7 @@ class _TopologyViewState extends ConsumerState<TopologyView> with SingleTickerPr
     // 3. Auto-centering logic
     if (!_isCentered) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        final screenWidth = MediaQuery.of(context).size.width;
-        final screenHeight = MediaQuery.of(context).size.height;
-        
-        // Target: Center (1500, 1500) at screen center (W/2, H/2)
-        // Translation = (ScreenWidth/2 - 1500, ScreenHeight/2 - 1500)
-        final double initialScale = 0.7;
-        final x = (screenWidth / 2) - (center.dx * initialScale);
-        final y = (screenHeight / 2) - (center.dy * initialScale);
-        
-        _transformationController.value = Matrix4.identity()
-          ..setTranslationRaw(x, y, 0)
-          ..scaleByDouble(initialScale, initialScale, 1.0, 1.0);
-        
+        _animateToCenter();
         if (mounted) setState(() => _isCentered = true);
       });
     }
@@ -155,7 +197,10 @@ class _TopologyViewState extends ConsumerState<TopologyView> with SingleTickerPr
                   return Positioned(
                     left: x - 50,
                     top: y - 70,
-                    child: _NodeWidget(device: otherNodes[index], onTap: () => _showDeviceDetails(otherNodes[index])),
+                    child: _NodeWidget(
+                      device: otherNodes[index], 
+                      onTap: () => _showDeviceDetails(otherNodes[index], currentScan.scanName),
+                    ),
                   );
                 }),
 
@@ -167,7 +212,7 @@ class _TopologyViewState extends ConsumerState<TopologyView> with SingleTickerPr
                     device: router, 
                     isRouter: true, 
                     pulse: _pulseController,
-                    onTap: () => _showDeviceDetails(router),
+                    onTap: () => _showDeviceDetails(router, currentScan.scanName),
                   ),
                 ),
               ],
@@ -176,39 +221,78 @@ class _TopologyViewState extends ConsumerState<TopologyView> with SingleTickerPr
         ),
 
         // UI Overlays (Stay static)
-        _buildScanInfoHeader(theme, latestScan),
+        _buildScanSelector(theme, allScans, currentScan.id),
         _buildResetButton(theme),
         _buildLegend(theme),
       ],
     );
   }
 
-  Widget _buildScanInfoHeader(ThemeData theme, dynamic latestScan) {
+  Widget _buildScanSelector(ThemeData theme, List<dynamic> scans, String? selectedId) {
     return Positioned(
       top: 20,
-      left: 20,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
-        decoration: BoxDecoration(
-          color: theme.cardColor.withValues(alpha: 0.9),
-          borderRadius: BorderRadius.circular(15),
-          border: Border.all(color: theme.dividerColor.withValues(alpha: 0.1)),
-          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 10)],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.radar_rounded, size: 16, color: theme.colorScheme.primary),
-                const SizedBox(width: 8),
-                const Text('Network Topology', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-              ],
-            ),
-            Text(latestScan.scanName ?? 'Recent Scan', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
-            Text(DateFormat('MMM dd, HH:mm').format(latestScan.scanTime), style: TextStyle(fontSize: 9, color: theme.disabledColor)),
-          ],
+      left: 0,
+      right: 0,
+      child: SizedBox(
+        height: 70,
+        child: ListView.builder(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          itemCount: scans.length,
+          itemBuilder: (context, index) {
+            final scan = scans[index];
+            final isSelected = scan.id == selectedId;
+            
+            return Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: GestureDetector(
+                onTap: () {
+                  ref.read(topologySelectedScanIdProvider.notifier).state = scan.id;
+                  setState(() => _isCentered = false); // Re-center for new topology
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isSelected ? theme.colorScheme.primary : theme.cardColor.withValues(alpha: 0.9),
+                    borderRadius: BorderRadius.circular(15),
+                    border: Border.all(
+                      color: isSelected ? theme.colorScheme.primary : theme.dividerColor.withValues(alpha: 0.1),
+                      width: 1.5,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: isSelected ? 0.15 : 0.05),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
+                      )
+                    ],
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        scan.scanName ?? 'Recent Scan',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                          color: isSelected ? Colors.white : theme.colorScheme.onSurface,
+                        ),
+                      ),
+                      Text(
+                        DateFormat('MMM dd, HH:mm').format(scan.scanTime),
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: isSelected ? Colors.white.withValues(alpha: 0.8) : theme.disabledColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
         ),
       ),
     );
@@ -254,7 +338,7 @@ class _TopologyViewState extends ConsumerState<TopologyView> with SingleTickerPr
     );
   }
 
-  void _showDeviceDetails(DeviceModel device) {
+  void _showDeviceDetails(DeviceModel device, String? scanName) {
     final theme = Theme.of(context);
     final color = DeviceUtils.getColorForDeviceType(device.deviceType, theme);
     final vendor = DeviceUtils.getVendor(device.macAddress);
@@ -299,8 +383,30 @@ class _TopologyViewState extends ConsumerState<TopologyView> with SingleTickerPr
             const SizedBox(height: 25),
             _detailRow(Icons.business, 'Manufacturer', vendor),
             _detailRow(Icons.settings_input_hdmi, 'Open Ports', device.openPorts.isEmpty ? 'None' : device.openPorts.join(', ')),
+            _detailRow(Icons.history_rounded, 'Audit Scan', scanName ?? 'Recent Audit'),
             _detailRow(Icons.access_time, 'Detected', DateFormat('HH:mm:ss').format(device.lastSeen)),
-            const SizedBox(height: 30),
+            const SizedBox(height: 15),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.green.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.green.withValues(alpha: 0.1)),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.check_circle_outline_rounded, color: Colors.green, size: 16),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'This device was successfully captured during this network audit.',
+                      style: TextStyle(fontSize: 11, color: Colors.green, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
             SizedBox(
               width: double.infinity,
               height: 50,

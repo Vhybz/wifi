@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/providers.dart';
+import '../core/error_utils.dart';
 import 'home_screen.dart';
 import 'signup_screen.dart';
 
@@ -51,7 +52,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Login Failed: $e'),
+            content: Text(ErrorUtils.getFriendlyAuthErrorMessage(e)),
             backgroundColor: Colors.redAccent,
           ),
         );
@@ -105,11 +106,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       child: CircleAvatar(
                         radius: 50,
                         backgroundColor: Colors.white,
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
+                        child: ClipOval(
                           child: Image.asset(
-                            'assets/icon1.png',
-                            fit: BoxFit.contain,
+                            'assets/sni.png',
+                            fit: BoxFit.cover,
+                            width: 100,
+                            height: 100,
                           ),
                         ),
                       ),

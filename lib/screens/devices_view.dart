@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import '../core/providers.dart';
 import '../models/device_model.dart';
+import '../models/scan_model.dart';
 import '../core/device_utils.dart';
 
 class DevicesView extends ConsumerStatefulWidget {
@@ -176,16 +177,18 @@ class _DevicesViewState extends ConsumerState<DevicesView> {
                           ref.read(selectedDevicesProvider.notifier).state = {d.ipAddress};
                         }
                       },
-                      onTap: () {
-                        if (isSelectionMode) {
-                          final current = ref.read(selectedDevicesProvider);
-                          if (current.contains(d.ipAddress)) {
-                            ref.read(selectedDevicesProvider.notifier).state = current.where((id) => id != d.ipAddress).toSet();
-                          } else {
-                            ref.read(selectedDevicesProvider.notifier).state = {...current, d.ipAddress};
-                          }
-                        }
-                      },
+                          onTap: () {
+                            if (isSelectionMode) {
+                              final current = ref.read(selectedDevicesProvider);
+                              if (current.contains(d.ipAddress)) {
+                                ref.read(selectedDevicesProvider.notifier).state = current.where((id) => id != d.ipAddress).toSet();
+                              } else {
+                                ref.read(selectedDevicesProvider.notifier).state = {...current, d.ipAddress};
+                              }
+                            } else {
+                              _showDeviceDetails(context, ref, d);
+                            }
+                          },
                       child: Stack(
                         children: [
                           Dismissible(
@@ -641,6 +644,110 @@ class _DevicesViewState extends ConsumerState<DevicesView> {
               fontWeight: FontWeight.bold,
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  void _showDeviceDetails(BuildContext context, WidgetRef ref, DeviceModel device) {
+    final theme = Theme.of(context);
+    final color = DeviceUtils.getColorForDeviceType(device.deviceType, theme);
+    final vendor = DeviceUtils.getVendor(device.macAddress);
+    final scans = ref.read(scansStreamProvider).value ?? [];
+    final deviceScan = scans.firstWhere((s) => s.id == device.scanId, orElse: () => ScanModel(userId: '', scanTime: device.lastSeen, totalDevices: 0));
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (context) => Container(
+        decoration: BoxDecoration(
+          color: theme.scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
+        ),
+        padding: const EdgeInsets.all(30),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 25,
+                  backgroundColor: color.withValues(alpha: 0.1),
+                  child: Icon(DeviceUtils.getIconForDeviceType(device.deviceType), color: color),
+                ),
+                const SizedBox(width: 20),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(device.deviceName ?? 'Unknown Host', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                      Text(device.ipAddress, style: GoogleFonts.jetBrainsMono(color: theme.disabledColor)),
+                    ],
+                  ),
+                ),
+                if (!device.isTrusted)
+                   Container(
+                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                     decoration: BoxDecoration(color: Colors.redAccent.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(10)),
+                     child: const Text('RISK', style: TextStyle(color: Colors.redAccent, fontSize: 10, fontWeight: FontWeight.bold)),
+                   )
+              ],
+            ),
+            const SizedBox(height: 25),
+            _detailRow(context, Icons.business, 'Manufacturer', vendor),
+            _detailRow(context, Icons.settings_input_hdmi, 'Open Ports', device.openPorts.isEmpty ? 'None' : device.openPorts.join(', ')),
+            _detailRow(context, Icons.history_rounded, 'Captured During', deviceScan.scanName ?? 'Initial Discovery'),
+            _detailRow(context, Icons.access_time, 'Last Seen', DateFormat('HH:mm:ss, MMM dd').format(device.lastSeen)),
+            const SizedBox(height: 15),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.green.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.green.withValues(alpha: 0.1)),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.check_circle_outline_rounded, color: Colors.green, size: 16),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'This device was successfully captured and verified during the audit scan.',
+                      style: TextStyle(fontSize: 11, color: Colors.green, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: ElevatedButton(
+                onPressed: () => Navigator.pop(context),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: theme.colorScheme.primary,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+                ),
+                child: const Text('CLOSE'),
+              ),
+            )
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _detailRow(BuildContext context, IconData icon, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8.0),
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: Colors.grey),
+          const SizedBox(width: 15),
+          Text('$label: ', style: const TextStyle(color: Colors.grey, fontSize: 13)),
+          Expanded(child: Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13), overflow: TextOverflow.ellipsis)),
         ],
       ),
     );

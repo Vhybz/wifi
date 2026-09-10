@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:hive/hive.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/backend_service.dart';
 import '../services/supabase_service.dart';
@@ -14,9 +15,38 @@ import '../services/sync_service.dart';
 import '../services/external_api_service.dart';
 import '../models/device_model.dart';
 import '../models/scan_model.dart';
+import '../models/device_dot.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'theme_provider.dart';
 import '../services/traffic_service.dart';
+import 'dart:math' as math;
+
+final scanningProvider = StateProvider<bool>((ref) => false);
+final scanCancelledProvider = StateProvider<bool>((ref) => false);
+final scanProgressProvider = StateProvider<double>((ref) => 0.0);
+final scanStatusMessageProvider = StateProvider<String>((ref) => '');
+final scanDevicesFoundProvider = StateProvider<int>((ref) => 0);
+final isActiveDeepScanProvider = StateProvider<bool>((ref) => false);
+final scanDiscoveredDevicesProvider = StateProvider<List<DiscoveredDevice>>((ref) => []);
+final scanDiscoveredDotsProvider = StateProvider<List<DeviceDot>>((ref) => []);
+final scanSummaryProvider = StateProvider<Map<String, dynamic>?>((ref) => null);
+final scanStartTimeProvider = StateProvider<DateTime?>((ref) => null);
+
+void resetAppScanState(WidgetRef ref) {
+  ref.invalidate(scanningProvider);
+  ref.invalidate(scanCancelledProvider);
+  ref.invalidate(scanProgressProvider);
+  ref.invalidate(scanStatusMessageProvider);
+  ref.invalidate(scanDevicesFoundProvider);
+  ref.invalidate(isActiveDeepScanProvider);
+  ref.invalidate(scanDiscoveredDevicesProvider);
+  ref.invalidate(scanDiscoveredDotsProvider);
+  ref.invalidate(scanSummaryProvider);
+  ref.invalidate(scanStartTimeProvider);
+  ref.invalidate(devicesStreamProvider);
+  ref.invalidate(scansStreamProvider);
+  ref.invalidate(topologySelectedScanIdProvider);
+}
 
 final trafficServiceProvider = Provider<TrafficService>((ref) {
   return TrafficService();
@@ -126,6 +156,10 @@ final externalApiServiceProvider = Provider<ExternalApiService>((ref) {
     ipInfoToken: ipInfoToken,
     shodanApiKey: shodanApiKey,
   );
+});
+
+final connectivityProvider = StreamProvider<List<ConnectivityResult>>((ref) {
+  return Connectivity().onConnectivityChanged;
 });
 
 final themeProvider = ChangeNotifierProvider<ThemeProvider>((ref) {
@@ -260,6 +294,8 @@ class NavHistoryNotifier extends StateNotifier<List<int>> {
 }
 
 final selectedScansProvider = StateProvider<Set<String>>((ref) => {});
+
+final topologySelectedScanIdProvider = StateProvider<String?>((ref) => null);
 
 final securityScoreHistoryProvider = Provider<List<double>>((ref) {
   final scansAsync = ref.watch(scansStreamProvider);

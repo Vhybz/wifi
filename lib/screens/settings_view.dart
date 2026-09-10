@@ -393,6 +393,7 @@ class SettingsView extends ConsumerWidget {
 
     if (confirmed == true) {
       ref.read(isGuestProvider.notifier).state = false;
+      resetAppScanState(ref);
       await supabase.signOut();
       if (context.mounted) {
         Navigator.of(context).pushAndRemoveUntil(

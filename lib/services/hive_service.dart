@@ -29,7 +29,7 @@ class HiveService {
 
   Future<void> saveDevices(List<DeviceModel> devices) async {
     final Map<String, DeviceModel> deviceMap = {
-      for (var d in devices) d.ipAddress: d
+      for (var d in devices) '${d.scanId}_${d.ipAddress}': d
     };
     await _deviceBox.putAll(deviceMap);
   }
@@ -125,7 +125,8 @@ class HiveService {
   Future<void> clearIgnoredAlerts() async => await _ignoredBox.clear();
 
   Future<void> clearCache() async {
-    // Only clear settings/auth if needed, usually we keep these
-    // But since the user asked for clear all, we can clear settings too if desired
+    await clearAllDevices();
+    await clearAllScans();
+    await clearIgnoredAlerts();
   }
 }

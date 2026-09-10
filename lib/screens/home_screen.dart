@@ -269,13 +269,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               'Sign Out',
               style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 16),
             ),
-            onTap: () {
+            onTap: () async {
               ref.read(isGuestProvider.notifier).state = false;
-              ref.read(supabaseServiceProvider).signOut();
-              Navigator.of(context).pushAndRemoveUntil(
-                MaterialPageRoute(builder: (_) => const LoginScreen()),
-                (route) => false,
-              );
+              resetAppScanState(ref);
+              await ref.read(supabaseServiceProvider).signOut();
+              if (context.mounted) {
+                Navigator.of(context).pushAndRemoveUntil(
+                  MaterialPageRoute(builder: (_) => const LoginScreen()),
+                  (route) => false,
+                );
+              }
             },
           ),
           const SizedBox(height: 20),

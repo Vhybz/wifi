@@ -59,6 +59,7 @@ class SupabaseService {
   }
 
   Future<void> signOut() async {
+    await _hive?.clearCache();
     await _client.auth.signOut();
   }
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/providers.dart';
+import '../core/error_utils.dart';
 import 'package:intl/intl.dart';
 
 class SignupScreen extends ConsumerStatefulWidget {
@@ -93,7 +94,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Sign up Failed: $e'),
+            content: Text(ErrorUtils.getFriendlyAuthErrorMessage(e)),
             backgroundColor: Colors.redAccent,
           ),
         );
@@ -127,26 +128,32 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
               children: [
                 // Header Logo
                 Container(
-                  padding: const EdgeInsets.all(6),
+                  padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: theme.cardColor,
                     boxShadow: [
                       BoxShadow(
-                        color: primaryColor.withValues(alpha: 0.1),
-                        blurRadius: 20,
-                        spreadRadius: 1,
+                        color: primaryColor.withValues(alpha: 0.15),
+                        blurRadius: 30,
+                        spreadRadius: 2,
+                      ),
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.05),
+                        blurRadius: 10,
+                        offset: const Offset(0, 5),
                       ),
                     ],
                   ),
                   child: CircleAvatar(
-                    radius: 35,
+                    radius: 50,
                     backgroundColor: Colors.white,
-                    child: Padding(
-                      padding: const EdgeInsets.all(8),
+                    child: ClipOval(
                       child: Image.asset(
-                        'assets/icon1.png',
-                        fit: BoxFit.contain,
+                        'assets/sni.png',
+                        fit: BoxFit.cover,
+                        width: 100,
+                        height: 100,
                       ),
                     ),
                   ),

@@ -10,8 +10,10 @@ import '../core/providers.dart';
 import '../services/network_service.dart';
 import '../models/device_model.dart';
 import '../models/scan_model.dart';
+import '../models/device_dot.dart';
 import '../services/security_analysis_service.dart';
 import '../core/device_utils.dart';
+import '../core/error_utils.dart';
 
 import 'package:geolocator/geolocator.dart';
 
@@ -24,20 +26,15 @@ class ScanView extends ConsumerStatefulWidget {
 
 class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderStateMixin {
   late AnimationController _controller;
-  bool _isScanning = false;
   bool _showSetup = true;
   bool _isDeepScan = false;
-  bool _scanCancelled = false;
+  bool _isFinalizing = false;
   Position? _currentPosition;
   bool _isFetchingLocation = false;
-  final ValueNotifier<int> _devicesFoundNotifier = ValueNotifier<int>(0);
-  final ValueNotifier<String> _currentRangeNotifier = ValueNotifier<String>('Initializing...');
-  final Stopwatch _stopwatch = Stopwatch();
-  final ValueNotifier<List<DiscoveredDevice>> _foundDevicesNotifier = ValueNotifier<List<DiscoveredDevice>>([]);
-  final ValueNotifier<List<_DeviceDot>> _deviceDotsNotifier = ValueNotifier<List<_DeviceDot>>([]);
-
-  Map<String, dynamic>? _scanSummary;
+  
   Set<String> _knownIps = {};
+
+  final Stopwatch _localStopwatch = Stopwatch();
 
 
   @override
@@ -51,6 +48,14 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
     // Initialize from settings
     _isDeepScan = ref.read(scanDepthProvider) == 'Deep';
     _fetchLocationProactively();
+
+    // SMOOTHNESS FIX: Restore state if scan is ongoing or just finished
+    if (ref.read(scanningProvider)) {
+      _showSetup = false;
+      _isDeepScan = ref.read(isActiveDeepScanProvider);
+    } else if (ref.read(scanSummaryProvider) != null) {
+      _showSetup = false;
+    }
   }
 
   Future<void> _fetchLocationProactively() async {
@@ -79,14 +84,20 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
   }
 
   Future<void> _startDemoScan() async {
-    setState(() {
-      _isScanning = true;
-      _devicesFoundNotifier.value = 0;
-      _stopwatch.reset();
-      _stopwatch.start();
-      _deviceDotsNotifier.value = [];
-      _foundDevicesNotifier.value = [];
-    });
+    final isScanning = ref.read(scanningProvider);
+    if (isScanning) {
+       setState(() => _showSetup = false);
+       return;
+    }
+
+    ref.read(isActiveDeepScanProvider.notifier).state = _isDeepScan;
+    ref.read(scanningProvider.notifier).state = true;
+    ref.read(scanCancelledProvider.notifier).state = false;
+    ref.read(scanDevicesFoundProvider.notifier).state = 0;
+    ref.read(scanStartTimeProvider.notifier).state = DateTime.now();
+    ref.read(scanDiscoveredDevicesProvider.notifier).state = [];
+    ref.read(scanDiscoveredDotsProvider.notifier).state = [];
+    ref.read(scanSummaryProvider.notifier).state = null;
 
     final random = math.Random();
     final List<DiscoveredDevice> demoDevices = [
@@ -104,10 +115,10 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
     }
 
     for (var i = 0; i < demoDevices.length; i++) {
-      if (!mounted || _scanCancelled) break;
+      if (ref.read(scanCancelledProvider)) break;
       await Future.delayed(Duration(seconds: 1 + random.nextInt(3)));
       
-      if (_scanCancelled) break;
+      if (ref.read(scanCancelledProvider)) break;
       
       final device = demoDevices[i];
       final angle = random.nextDouble() * 2 * math.pi;
@@ -115,35 +126,41 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
       final x = math.cos(angle) * radius;
       final y = math.sin(angle) * radius;
 
-      _devicesFoundNotifier.value = i + 1;
-      _foundDevicesNotifier.value = demoDevices.sublist(0, i + 1);
-      _deviceDotsNotifier.value = [
-        ..._deviceDotsNotifier.value,
-        _DeviceDot(offset: Offset(x, y), isSecure: device.openPorts.isEmpty || !device.openPorts.contains(23))
+      ref.read(scanDevicesFoundProvider.notifier).state = i + 1;
+      final currentList = ref.read(scanDiscoveredDevicesProvider);
+      ref.read(scanDiscoveredDevicesProvider.notifier).state = [...currentList, device];
+      
+      final currentDots = ref.read(scanDiscoveredDotsProvider);
+      ref.read(scanDiscoveredDotsProvider.notifier).state = [
+        ...currentDots,
+        DeviceDot(offset: Offset(x, y), isSecure: device.openPorts.isEmpty || !device.openPorts.contains(23))
       ];
-      _currentRangeNotifier.value = 'Found ${device.hostname}...';
+      ref.read(scanStatusMessageProvider.notifier).state = 'Found ${device.hostname}...';
     }
 
-    _stopwatch.stop();
     if (!mounted) return;
 
     // If cancelled but no devices found, just return to setup
-    if (_scanCancelled && _foundDevicesNotifier.value.isEmpty) {
-      setState(() {
-        _isScanning = false;
-        _showSetup = true;
-      });
+    if (ref.read(scanCancelledProvider) && ref.read(scanDiscoveredDevicesProvider).isEmpty) {
+      ref.read(scanningProvider.notifier).state = false;
+      if (mounted) {
+        setState(() {
+          _showSetup = true;
+        });
+      }
       return;
     }
 
-    setState(() => _isScanning = false);
+    ref.read(scanningProvider.notifier).state = false;
+    ref.read(isActiveDeepScanProvider.notifier).state = false;
+    ref.read(isActiveDeepScanProvider.notifier).state = false;
     
     // Save Demo Data (Only what was found if cancelled)
     final hive = ref.read(hiveServiceProvider);
     final scanId = const Uuid().v4();
     final userId = ref.read(supabaseServiceProvider).currentUser?.id ?? 'demo_user';
     
-    final discoveredDemo = _foundDevicesNotifier.value;
+    final discoveredDemo = ref.read(scanDiscoveredDevicesProvider);
     
     // Mock location (e.g. New York)
     const double lat = 40.7128;
@@ -193,11 +210,16 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
   @override
   void dispose() {
     _controller.dispose();
-    _stopwatch.stop();
     super.dispose();
   }
 
   Future<void> _startRealScan() async {
+    final isScanning = ref.read(scanningProvider);
+    if (isScanning) {
+       setState(() => _showSetup = false);
+       return;
+    }
+
     if (!mounted) return;
     final permissions = ref.read(permissionServiceProvider);
     final network = ref.read(networkServiceProvider);
@@ -236,14 +258,22 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
     // 2. Check Permissions
     bool hasPermission = await permissions.requestNetworkPermissions();
     if (!hasPermission) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Permissions required')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Location permissions are needed to identify your network and its security protocol.')),
+        );
+      }
       setState(() => _showSetup = true);
       return;
     }
 
     String? localIp = await network.getLocalIp();
     if (localIp == null) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No network detected')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('You\'re not connected to Wi-Fi. Please connect to a network to start the audit.')),
+        );
+      }
       setState(() => _showSetup = true);
       return;
     }
@@ -280,28 +310,32 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
     final hive = ref.read(hiveServiceProvider);
     _knownIps = hive.getCachedDevices().map((d) => d.ipAddress).toSet();
 
-    setState(() {
-      _isScanning = true;
-      _showSetup = false;
-      _scanCancelled = false;
-      _scanSummary = null;
-      _devicesFoundNotifier.value = 0;
-      _stopwatch.reset();
-      _stopwatch.start();
-      _deviceDotsNotifier.value = [];
-      _foundDevicesNotifier.value = [];
-    });
+    ref.read(isActiveDeepScanProvider.notifier).state = _isDeepScan;
+    ref.read(scanningProvider.notifier).state = true;
+    ref.read(scanCancelledProvider.notifier).state = false;
+    ref.read(scanDevicesFoundProvider.notifier).state = 0;
+    ref.read(scanStartTimeProvider.notifier).state = DateTime.now();
+    ref.read(scanDiscoveredDevicesProvider.notifier).state = [];
+    ref.read(scanDiscoveredDotsProvider.notifier).state = [];
+    ref.read(scanSummaryProvider.notifier).state = null;
+    
+    if (mounted) {
+      setState(() {
+        _showSetup = false;
+        _isFinalizing = false;
+      });
+    }
 
     List<DiscoveredDevice> foundDevices = [];
     final Set<String> discoveredIps = {};
     
     try {
       for (var subnet in subnets) {
-        if (!mounted || _scanCancelled) break;
-        _currentRangeNotifier.value = 'Scanning $subnet.x...';
+        if (ref.read(scanCancelledProvider)) break;
+        ref.read(scanStatusMessageProvider.notifier).state = 'Scanning $subnet.x...';
 
         await for (final device in network.scanSubnet(subnet, deep: _isDeepScan)) {
-          if (!mounted || _scanCancelled) break;
+          if (ref.read(scanCancelledProvider)) break;
           if (discoveredIps.contains(device.ip)) continue;
           
           discoveredIps.add(device.ip);
@@ -313,30 +347,40 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
           final x = math.cos(angle) * radius;
           final y = math.sin(angle) * radius;
 
-          _devicesFoundNotifier.value = foundDevices.length;
-          _foundDevicesNotifier.value = List.from(foundDevices);
-          _deviceDotsNotifier.value = [
-            ..._deviceDotsNotifier.value,
-            _DeviceDot(offset: Offset(x, y), isSecure: device.openPorts.isEmpty)
+          ref.read(scanDevicesFoundProvider.notifier).state = foundDevices.length;
+          ref.read(scanDiscoveredDevicesProvider.notifier).state = List.from(foundDevices);
+          
+          final currentDots = ref.read(scanDiscoveredDotsProvider);
+          ref.read(scanDiscoveredDotsProvider.notifier).state = [
+            ...currentDots,
+            DeviceDot(offset: Offset(x, y), isSecure: device.openPorts.isEmpty)
           ];
         }
       }
     } catch (e) { debugPrint('Scan Error: $e'); }
 
-    _stopwatch.stop();
     if (!mounted) return;
 
     // If cancelled but no devices found, just return to setup
-    if (_scanCancelled && foundDevices.isEmpty) {
-      setState(() {
-        _isScanning = false;
-        _showSetup = true;
-      });
+    if (ref.read(scanCancelledProvider) && foundDevices.isEmpty) {
+      ref.read(scanningProvider.notifier).state = false;
+      if (mounted) {
+        setState(() {
+          _showSetup = true;
+        });
+      }
       return;
     }
 
-    // Immediately stop the scanning animation once network discovery is done
-    setState(() => _isScanning = false);
+    // Immediately stop the scanning animation and show finalizing state
+    if (mounted) {
+      setState(() {
+        _isFinalizing = true;
+      });
+    }
+    ref.read(scanningProvider.notifier).state = false;
+    ref.read(isActiveDeepScanProvider.notifier).state = false;
+    ref.read(isActiveDeepScanProvider.notifier).state = false;
 
     final analyzer = ref.read(securityAnalysisProvider);
     final isGuest = ref.read(isGuestProvider);
@@ -348,19 +392,26 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
         context: context,
         barrierDismissible: false,
         builder: (context) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: const Text('Save Audit Scan'),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
+          title: const Row(
+            children: [
+              Icon(Icons.drive_file_rename_outline_rounded, color: Colors.blue),
+              SizedBox(width: 12),
+              Text('Name your Scan'),
+            ],
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Found ${foundDevices.length} devices. Give this location a name.', style: const TextStyle(fontSize: 13, color: Colors.grey)),
-              const SizedBox(height: 15),
+              const Text('Give this network audit a recognizable name.', style: TextStyle(fontSize: 13, color: Colors.grey)),
+              const SizedBox(height: 20),
               TextField(
                 controller: nameController,
                 decoration: InputDecoration(
                   hintText: 'e.g. Home Office',
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  prefixIcon: const Icon(Icons.label_outline_rounded),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(15)),
                   filled: true,
                   fillColor: Colors.grey.withValues(alpha: 0.05),
                 ),
@@ -371,7 +422,7 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, nameController.text), 
-              child: const Text('SAVE & FINISH', style: TextStyle(fontWeight: FontWeight.bold))
+              child: const Text('SAVE AUDIT', style: TextStyle(fontWeight: FontWeight.bold))
             ),
           ],
         ),
@@ -380,9 +431,8 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
 
     if (!mounted) return;
     
-    // Start processing and saving everything immediately
+    // Process everything but show summary immediately
     final notificationService = ref.read(notificationServiceProvider);
-
     final String scanId = const Uuid().v4();
 
     final cachedDevices = hive.getCachedDevices();
@@ -405,27 +455,17 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
     final localDeviceFindings = ref.read(localDeviceFindingsProvider).value ?? [];
     int riskScore = analyzer.calculateSecurityScore(devices, localDeviceFindings: localDeviceFindings, knownIps: _knownIps);
 
-    // Call Advanced Backend Analysis if available
-    try {
-      final backendService = ref.read(backendServiceProvider);
-      final remoteReport = await backendService.analyzeNetwork(devices);
-      if (remoteReport != null) {
-        // Penalize score for remote findings too
-        riskScore = (riskScore - (remoteReport.findings.length * 10)).clamp(0, 100);
-      }
-    } catch (e) {
-      debugPrint('Backend analysis during scan failed: $e');
-    }
+    final summary = {
+      'count': foundDevices.length,
+      'risk': riskScore,
+      'threats': localFindings.length,
+      'time': _localStopwatch.elapsed.inSeconds,
+    };
+    
+    ref.read(scanSummaryProvider.notifier).state = summary;
+    if (mounted) setState(() => _isFinalizing = false);
 
-    setState(() {
-      _scanSummary = {
-        'count': foundDevices.length,
-        'risk': riskScore,
-        'threats': localFindings.length,
-        'time': _stopwatch.elapsed.inSeconds,
-      };
-    });
-
+    // Save to local Hive (Fast)
     final scan = ScanModel(
       id: scanId,
       userId: supabaseInstance.currentUser?.id ?? 'offline_user',
@@ -439,25 +479,11 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
       riskScore: riskScore,
     );
 
-    // Always save to local Hive so map and history work for everyone
     await hive.saveScan(scan);
     await hive.saveDevices(devices);
 
-    for (var finding in localFindings) {
-      if (finding.severity == 'Critical') notificationService.showSecurityAlert(finding.title, finding.description);
-    }
-
-    // Only sync to Supabase if not a guest and user is logged in
-    if (!isGuest && supabaseInstance.currentUser != null) {
-      try {
-        await supabaseInstance.saveScan(scan);
-        if (devices.isNotEmpty) await supabaseInstance.saveDevices(devices);
-        await hive.saveScan(scan.copyWith(isSynced: true));
-        await hive.saveDevices(devices.map((d) => d.copyWith(isSynced: true)).toList());
-      } catch (e) { 
-        debugPrint('Sync error: $e'); 
-      }
-    }
+    // Sync to Supabase in Background (Non-blocking)
+    _performBackgroundSync(scan, devices, isGuest, localFindings);
 
     if (mounted) {
       if (isGuest) {
@@ -465,30 +491,15 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Scan results saved successfully'),
-            backgroundColor: Colors.green,
+            content: Text('Audit results saved successfully'),
+            backgroundColor: Colors.blueAccent,
             duration: Duration(seconds: 2),
           )
         );
         
-        // Finalize and return user to a state where they can see data
-        Future.delayed(const Duration(milliseconds: 1500), () async {
-          if (mounted) {
-            // Force a re-fetch from Hive to ensure persistence is solid before navigating
-            ref.read(hiveServiceProvider).getCachedScans();
-            
-            // Force a refresh of the streams to ensure new data appears immediately
-            ref.invalidate(devicesStreamProvider);
-            ref.invalidate(scansStreamProvider);
-            
-            // Navigate back to the main container
-            Navigator.pop(context);
-            
-            // Optional: Move them to the History tab automatically to see the result
-            ref.read(navHistoryProvider.notifier).push(3);
-            ref.read(navigationProvider.notifier).state = 3; 
-          }
-        });
+        // Refresh streams so Dashboard update while scan summary is visible
+        ref.invalidate(devicesStreamProvider);
+        ref.invalidate(scansStreamProvider);
       }
     }
   }
@@ -725,6 +736,12 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
   Widget _buildScanScreen(BuildContext context) {
     final theme = Theme.of(context);
     final primaryColor = theme.colorScheme.primary;
+    final isScanning = ref.watch(scanningProvider);
+    final devicesFound = ref.watch(scanDevicesFoundProvider);
+    final currentRange = ref.watch(scanStatusMessageProvider);
+    final activeDeep = ref.watch(isActiveDeepScanProvider);
+    final dots = ref.watch(scanDiscoveredDotsProvider);
+    final scanSummary = ref.watch(scanSummaryProvider);
 
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
@@ -733,30 +750,28 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
           child: Column(
             children: [
               const SizedBox(height: 30),
-              ValueListenableBuilder<List<_DeviceDot>>(
-                valueListenable: _deviceDotsNotifier,
-                builder: (context, dots, _) => _RadarView(
-                  isScanning: _isScanning,
-                  controller: _controller,
-                  deviceDots: dots,
-                  primaryColor: primaryColor,
-                ),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 500),
+                child: _isFinalizing 
+                  ? _buildFinalizingView(theme, primaryColor)
+                  : _RadarView(
+                      isScanning: isScanning,
+                      controller: _controller,
+                      deviceDots: dots,
+                      primaryColor: primaryColor,
+                    ),
               ),
               const SizedBox(height: 50),
-              ValueListenableBuilder<String>(
-                valueListenable: _currentRangeNotifier,
-                builder: (context, range, _) => Text(
-                  range,
-                  style: GoogleFonts.jetBrainsMono(
-                    color: theme.textTheme.bodySmall?.color,
-                    fontSize: 14,
-                  ),
+              Text(
+                currentRange,
+                style: GoogleFonts.jetBrainsMono(
+                  color: theme.textTheme.bodySmall?.color,
+                  fontSize: 14,
                 ),
               ),
               const SizedBox(height: 10),
               _StopwatchText(
-                stopwatch: _stopwatch,
-                isScanning: _isScanning,
+                isScanning: isScanning,
                 primaryColor: primaryColor,
               ),
               const SizedBox(height: 40),
@@ -766,23 +781,23 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
                   _buildStatItem(
                     context,
                     'Devices',
-                    _devicesFoundNotifier,
+                    '$devicesFound',
                     Icons.devices_rounded,
                     primaryColor,
                   ),
                   _buildStatItem(
                     context,
                     'Status',
-                    ValueNotifier(_isDeepScan ? 'Deep Search' : 'Normal Search'),
+                    activeDeep ? 'Deep Search' : 'Normal Search',
                     Icons.security_rounded,
                     primaryColor,
                   ),
                 ],
               ),
               const SizedBox(height: 50),
-              if (_scanSummary != null)
-                _buildSummaryCard(context, _scanSummary!),
-              _buildStopButton(),
+              if (scanSummary != null)
+                _buildSummaryCard(context, scanSummary),
+              _buildStopButton(isScanning),
               const SizedBox(height: 30),
             ],
           ),
@@ -794,45 +809,41 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
   }
 
   Widget _buildDiscoveredSliverList() {
-    return ValueListenableBuilder<List<DiscoveredDevice>>(
-      valueListenable: _foundDevicesNotifier,
-      builder: (context, devices, _) {
-        if (devices.isEmpty) return const SliverToBoxAdapter(child: SizedBox.shrink());
+    final devices = ref.watch(scanDiscoveredDevicesProvider);
+    if (devices.isEmpty) return const SliverToBoxAdapter(child: SizedBox.shrink());
 
-        final theme = Theme.of(context);
-        
-        return SliverMainAxisGroup(
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 25),
-              sliver: SliverToBoxAdapter(
-                child: Text(
-                  'DISCOVERED DEVICES',
-                  style: TextStyle(
-                    color: theme.textTheme.bodySmall?.color?.withValues(alpha: 0.5),
-                    fontSize: 12,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1.2,
-                  ),
-                ),
+    final theme = Theme.of(context);
+    
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 25),
+          sliver: SliverToBoxAdapter(
+            child: Text(
+              'DISCOVERED DEVICES',
+              style: TextStyle(
+                color: theme.textTheme.bodySmall?.color?.withValues(alpha: 0.5),
+                fontSize: 12,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 1.2,
               ),
             ),
-            const SliverToBoxAdapter(child: SizedBox(height: 15)),
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 25),
-              sliver: SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (context, index) {
-                    final d = devices[devices.length - 1 - index];
-                    return _buildDiscoveredTile(context, d);
-                  },
-                  childCount: devices.length,
-                ),
-              ),
+          ),
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 15)),
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 25),
+          sliver: SliverList(
+            delegate: SliverChildBuilderDelegate(
+              (context, index) {
+                final d = devices[devices.length - 1 - index];
+                return _buildDiscoveredTile(context, d);
+              },
+              childCount: devices.length,
             ),
-          ],
-        );
-      },
+          ),
+        ),
+      ],
     );
   }
 
@@ -919,7 +930,28 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
     );
   }
 
-  Widget _buildStatItem(BuildContext context, String label, ValueListenable<dynamic> notifier, IconData icon, Color color) {
+  Future<void> _performBackgroundSync(ScanModel scan, List<DeviceModel> devices, bool isGuest, List<SecurityFinding> findings) async {
+    final supabaseInstance = ref.read(supabaseServiceProvider);
+    final hive = ref.read(hiveServiceProvider);
+    final notificationService = ref.read(notificationServiceProvider);
+
+    for (var finding in findings) {
+      if (finding.severity == 'Critical') notificationService.showSecurityAlert(finding.title, finding.description);
+    }
+
+    if (!isGuest && supabaseInstance.currentUser != null) {
+      try {
+        await supabaseInstance.saveScan(scan);
+        if (devices.isNotEmpty) await supabaseInstance.saveDevices(devices);
+        await hive.saveScan(scan.copyWith(isSynced: true));
+        await hive.saveDevices(devices.map((d) => d.copyWith(isSynced: true)).toList());
+      } catch (e) { 
+        debugPrint('Background sync error: $e'); 
+      }
+    }
+  }
+
+  Widget _buildStatItem(BuildContext context, String label, String value, IconData icon, Color color) {
     final theme = Theme.of(context);
     return Container(
       padding: const EdgeInsets.all(20),
@@ -929,17 +961,16 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
         children: [
           Icon(icon, color: color, size: 28),
           const SizedBox(height: 10),
-          ValueListenableBuilder(
-            valueListenable: notifier,
-            builder: (context, val, _) => Text('$val', style: GoogleFonts.jetBrainsMono(color: theme.colorScheme.onSurface, fontWeight: FontWeight.bold, fontSize: 20)),
-          ),
+          Text(value, style: GoogleFonts.jetBrainsMono(color: theme.colorScheme.onSurface, fontWeight: FontWeight.bold, fontSize: 20)),
           Text(label, style: TextStyle(color: theme.textTheme.bodySmall?.color, fontSize: 12)),
         ],
       ),
     );
   }
 
-  Widget _buildStopButton() {
+  Widget _buildStopButton(bool isScanning) {
+    if (_isFinalizing) return const SizedBox.shrink();
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 25),
       child: SizedBox(
@@ -947,25 +978,55 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
         height: 60,
         child: OutlinedButton(
           onPressed: () {
-            if (_isScanning) {
-              setState(() {
-                _scanCancelled = true;
-                // We don't pop here, _startRealScan will handle finishing and saving
-              });
+            if (isScanning) {
+              ref.read(scanCancelledProvider.notifier).state = true;
             } else {
               Navigator.pop(context);
             }
           },
           style: OutlinedButton.styleFrom(
-            side: const BorderSide(color: Colors.redAccent),
+            side: BorderSide(color: isScanning ? Colors.redAccent : Colors.blueAccent),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
           ),
           child: Text(
-            _isScanning ? 'STOP & SAVE' : 'RETURN', 
-            style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)
+            isScanning ? 'STOP & SAVE' : 'RETURN', 
+            style: TextStyle(color: isScanning ? Colors.redAccent : Colors.blueAccent, fontWeight: FontWeight.bold)
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildFinalizingView(ThemeData theme, Color primaryColor) {
+    return Column(
+      key: const ValueKey('finalizing'),
+      children: [
+        SizedBox(
+          width: 250,
+          height: 250,
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(
+                  strokeWidth: 8,
+                  valueColor: AlwaysStoppedAnimation<Color>(primaryColor),
+                  strokeCap: StrokeCap.round,
+                ),
+                const SizedBox(height: 30),
+                Text(
+                  'Finalizing Audit...',
+                  style: TextStyle(
+                    fontSize: 18, 
+                    fontWeight: FontWeight.bold, 
+                    color: theme.colorScheme.onSurface
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1018,49 +1079,33 @@ class _ScanViewState extends ConsumerState<ScanView> with SingleTickerProviderSt
   }
 }
 
-class _DeviceDot {
-  final Offset offset;
-  final bool isSecure;
-  _DeviceDot({required this.offset, required this.isSecure});
-}
-
-class _StopwatchText extends StatefulWidget {
-  final Stopwatch stopwatch;
+class _StopwatchText extends ConsumerWidget {
   final bool isScanning;
   final Color primaryColor;
-  const _StopwatchText({required this.stopwatch, required this.isScanning, required this.primaryColor});
-  @override
-  State<_StopwatchText> createState() => _StopwatchTextState();
-}
+  const _StopwatchText({required this.isScanning, required this.primaryColor});
 
-class _StopwatchTextState extends State<_StopwatchText> {
-  Timer? _timer;
   @override
-  void initState() { super.initState(); if (widget.isScanning) _startTimer(); }
-  @override
-  void didUpdateWidget(_StopwatchText oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.isScanning && !oldWidget.isScanning) {
-      _startTimer();
-    } else if (!widget.isScanning && oldWidget.isScanning) {
-      _timer?.cancel();
-    }
-  }
-  void _startTimer() { _timer?.cancel(); _timer = Timer.periodic(const Duration(milliseconds: 100), (timer) { if (mounted) setState(() {}); }); }
-  @override
-  void dispose() { _timer?.cancel(); super.dispose(); }
-  @override
-  Widget build(BuildContext context) {
-    final d = widget.stopwatch.elapsed;
-    return Text("${d.inMinutes.remainder(60).toString().padLeft(2, '0')}:${d.inSeconds.remainder(60).toString().padLeft(2, '0')}", 
-      style: GoogleFonts.jetBrainsMono(fontSize: 48, fontWeight: FontWeight.bold, color: widget.primaryColor));
+  Widget build(BuildContext context, WidgetRef ref) {
+    final startTime = ref.watch(scanStartTimeProvider);
+    if (startTime == null) return Text("00:00", style: GoogleFonts.jetBrainsMono(fontSize: 48, fontWeight: FontWeight.bold, color: primaryColor));
+
+    return StreamBuilder<int>(
+      stream: Stream.periodic(const Duration(seconds: 1), (i) => i),
+      builder: (context, snapshot) {
+        final elapsed = DateTime.now().difference(startTime);
+        return Text(
+          "${elapsed.inMinutes.remainder(60).toString().padLeft(2, '0')}:${elapsed.inSeconds.remainder(60).toString().padLeft(2, '0')}", 
+          style: GoogleFonts.jetBrainsMono(fontSize: 48, fontWeight: FontWeight.bold, color: primaryColor)
+        );
+      }
+    );
   }
 }
 
 class _RadarView extends StatelessWidget {
   final bool isScanning;
   final AnimationController controller;
-  final List<_DeviceDot> deviceDots;
+  final List<DeviceDot> deviceDots;
   final Color primaryColor;
   const _RadarView({required this.isScanning, required this.controller, required this.deviceDots, required this.primaryColor});
 
@@ -1113,18 +1158,29 @@ class _RadarView extends StatelessWidget {
           left: 125 + dot.offset.dx - 4,
           top: 125 + dot.offset.dy - 4,
           child: RepaintBoundary(
-            child: Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: dot.isSecure ? Colors.green : Colors.redAccent,
-                boxShadow: [
-                  BoxShadow(
-                    color: (dot.isSecure ? Colors.green : Colors.redAccent).withValues(alpha: 0.5),
-                    blurRadius: 5,
-                  )
-                ],
+            child: TweenAnimationBuilder<double>(
+              duration: const Duration(milliseconds: 500),
+              tween: Tween(begin: 0, end: 1),
+              curve: Curves.easeOutBack,
+              builder: (context, scale, child) => Transform.scale(
+                scale: scale,
+                child: Opacity(
+                  opacity: scale.clamp(0, 1),
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: dot.isSecure ? Colors.green : Colors.redAccent,
+                      boxShadow: [
+                        BoxShadow(
+                          color: (dot.isSecure ? Colors.green : Colors.redAccent).withValues(alpha: 0.5),
+                          blurRadius: 5,
+                        )
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
           ),

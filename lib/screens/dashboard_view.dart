@@ -17,102 +17,164 @@ class DashboardView extends ConsumerWidget {
     final wifiInfo = ref.watch(wifiSsidProvider);
     final wifiProtocol = ref.watch(wifiProtocolProvider);
     final devicesAsync = ref.watch(devicesStreamProvider);
+    final connectivity = ref.watch(connectivityProvider);
+    final isScanning = ref.watch(scanningProvider);
+
+    final isOffline = connectivity.value?.every((r) => r == ConnectivityResult.none) ?? false;
 
     return Scaffold(
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(25.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildOfflineBanner(),
-            
-            wifiInfo.when(
-              data: (ssid) => _buildConnectionCard(
-                context, 
-                ssid ?? 'Not Connected',
-                wifiProtocol.value,
-              ),
-              loading: () => const _DashboardSkeleton(height: 100),
-              error: (err, stack) => _buildConnectionCard(context, 'Error', null),
-            ),
-            
-            const SizedBox(height: 30),
-            
-            devicesAsync.when(
-              data: (devices) => _buildSecurityScoreGauge(context, ref, devices),
-              loading: () => const _DashboardSkeleton(height: 250),
-              error: (err, stack) => _buildSecurityScoreGauge(context, ref, []),
-            ),
-            
-            const SizedBox(height: 30),
-            _buildSectionTitle(context, 'Network Activity'),
-            const SizedBox(height: 15),
-            _buildSecurityTrendChart(context, ref),
-            
-            const SizedBox(height: 30),
-            _buildQuickActions(context),
-            
-            const SizedBox(height: 30),
-            _buildSectionTitle(context, 'Bandwidth Analysis'),
-            const SizedBox(height: 15),
-            devicesAsync.when(
-              data: (devices) => _buildBandwidthDashboard(context, devices),
-              loading: () => const _DashboardSkeleton(height: 200),
-              error: (err, stack) => const SizedBox.shrink(),
-            ),
+      body: Stack(
+        children: [
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 500),
+            child: SingleChildScrollView(
+              key: ValueKey(isOffline),
+              padding: const EdgeInsets.all(25.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (isScanning) _buildOngoingScanBanner(context, ref),
+                  _buildOfflineBanner(isOffline),
+                  
+                  wifiInfo.when(
+                    data: (ssid) => _buildConnectionCard(
+                      context, 
+                      isOffline ? 'No Connection' : (ssid ?? 'Not Connected'),
+                      isOffline ? null : wifiProtocol.value,
+                    ),
+                    loading: () => const _DashboardSkeleton(height: 100),
+                    error: (err, stack) => _buildConnectionCard(context, 'Error', null),
+                  ),
+                  
+                  const SizedBox(height: 30),
+                  
+                  devicesAsync.when(
+                    data: (devices) => _buildSecurityScoreGauge(context, ref, devices, isOffline),
+                    loading: () => const _DashboardSkeleton(height: 250),
+                    error: (err, stack) => _buildSecurityScoreGauge(context, ref, [], isOffline),
+                  ),
+                  
+                  const SizedBox(height: 30),
+                  _buildSectionTitle(context, 'Network Activity'),
+                  const SizedBox(height: 15),
+                  _buildSecurityTrendChart(context, ref),
+                  
+                  const SizedBox(height: 30),
+                  _buildQuickActions(context),
+                  
+                  const SizedBox(height: 30),
+                  _buildSectionTitle(context, 'Bandwidth Analysis'),
+                  const SizedBox(height: 15),
+                  devicesAsync.when(
+                    data: (devices) => _buildBandwidthDashboard(context, devices),
+                    loading: () => const _DashboardSkeleton(height: 200),
+                    error: (err, stack) => const SizedBox.shrink(),
+                  ),
 
-            const SizedBox(height: 30),
-            _buildSectionTitle(context, 'Active Stats'),
-            const SizedBox(height: 15),
-            devicesAsync.when(
-              data: (devices) => _buildQuickStats(context, ref, devices),
-              loading: () => const _DashboardSkeleton(height: 100),
-              error: (err, stack) => _buildQuickStats(context, ref, []),
+                  const SizedBox(height: 30),
+                  _buildSectionTitle(context, 'Active Stats'),
+                  const SizedBox(height: 15),
+                  devicesAsync.when(
+                    data: (devices) => _buildQuickStats(context, ref, devices, isOffline),
+                    loading: () => const _DashboardSkeleton(height: 100),
+                    error: (err, stack) => _buildQuickStats(context, ref, [], isOffline),
+                  ),
+                  const SizedBox(height: 40),
+                ],
+              ),
             ),
-            const SizedBox(height: 40),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOngoingScanBanner(BuildContext context, WidgetRef ref) {
+    final devicesFound = ref.watch(scanDevicesFoundProvider);
+    final isActiveDeep = ref.watch(isActiveDeepScanProvider);
+    final theme = Theme.of(context);
+    final primaryColor = theme.colorScheme.primary;
+
+    return GestureDetector(
+      onTap: () {
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ScanView()));
+      },
+      child: Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: 20),
+        padding: const EdgeInsets.all(15),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [primaryColor, primaryColor.withValues(alpha: 0.8)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: [
+            BoxShadow(
+              color: primaryColor.withValues(alpha: 0.3),
+              blurRadius: 10,
+              offset: const Offset(0, 5),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            const SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+              ),
+            ),
+            const SizedBox(width: 15),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isActiveDeep ? 'Deep Network Scan Ongoing' : 'Network Scan Ongoing',
+                    style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    'Found $devicesFound devices so far...',
+                    style: TextStyle(color: Colors.white.withValues(alpha: 0.8), fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.arrow_forward_ios_rounded, color: Colors.white, size: 14),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildOfflineBanner() {
-    return StreamBuilder<List<ConnectivityResult>>(
-      stream: Connectivity().onConnectivityChanged,
-      builder: (context, snapshot) {
-        final results = snapshot.data ?? [];
-        
-        // If we haven't received any data yet, or if there's at least one active connection type
-        // that isn't 'none', we assume the device is online to avoid flickering.
-        final hasConnection = results.any((r) => r != ConnectivityResult.none);
-        
-        // We only show the banner if we are SURE there is no connection (list contains only 'none' or is empty after initial load)
-        // results.isEmpty is true only on first build usually.
-        if (results.isEmpty || hasConnection) return const SizedBox.shrink();
+  Widget _buildOfflineBanner(bool isOffline) {
+    if (!isOffline) return const SizedBox.shrink();
 
-        return Container(
-          width: double.infinity,
-          margin: const EdgeInsets.only(bottom: 20),
-          padding: const EdgeInsets.all(15),
-          decoration: BoxDecoration(
-            color: Colors.orange.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.orange.withValues(alpha: 0.2)),
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 20),
+      padding: const EdgeInsets.all(15),
+      decoration: BoxDecoration(
+        color: Colors.orange.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.orange.withValues(alpha: 0.2)),
+      ),
+      child: const Row(
+        children: [
+          Icon(Icons.wifi_off_rounded, color: Colors.orange, size: 20),
+          SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'No internet connection. Some sync features may be limited.',
+              style: TextStyle(color: Colors.orange, fontSize: 13, fontWeight: FontWeight.bold),
+            ),
           ),
-          child: const Row(
-            children: [
-              Icon(Icons.wifi_off_rounded, color: Colors.orange, size: 20),
-              SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Currently Offline',
-                  style: TextStyle(color: Colors.orange, fontSize: 13, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
+        ],
+      ),
     );
   }
 
@@ -193,13 +255,16 @@ class DashboardView extends ConsumerWidget {
     );
   }
 
-  Widget _buildSecurityScoreGauge(BuildContext context, WidgetRef ref, List<DeviceModel> devices) {
+  Widget _buildSecurityScoreGauge(BuildContext context, WidgetRef ref, List<DeviceModel> devices, bool isOffline) {
     final analyzer = ref.read(securityAnalysisProvider);
     // Only watch the findings, not the whole async state
     final localDeviceFindings = ref.watch(localDeviceFindingsProvider).value ?? const [];
     final score = analyzer.calculateSecurityScore(devices, localDeviceFindings: localDeviceFindings);
     final findings = analyzer.analyzeNetwork(devices);
     final theme = Theme.of(context);
+
+    final activeCount = isOffline ? 0 : devices.where((d) => d.lastActivityStatus == 'Active').length;
+    final totalCount = devices.length;
 
     Color ratingColor = theme.colorScheme.primary;
     String label = 'Secure';
@@ -274,7 +339,9 @@ class DashboardView extends ConsumerWidget {
             ],
           ),
           const SizedBox(height: 35),
-          _buildScoreFactor(context, 'Devices Detected', '${devices.length}', devices.length <= 15),
+          _buildScoreFactor(context, 'Active Devices', '$activeCount', isOffline ? true : activeCount <= 15),
+          const Divider(height: 20),
+          _buildScoreFactor(context, 'Total History', '$totalCount', true),
           const Divider(height: 20),
           _buildScoreFactor(context, 'Active Threats', '${findings.length}', findings.isEmpty),
         ],
@@ -425,16 +492,17 @@ class DashboardView extends ConsumerWidget {
   }
 
 
-  Widget _buildQuickStats(BuildContext context, WidgetRef ref, List<DeviceModel> devices) {
+  Widget _buildQuickStats(BuildContext context, WidgetRef ref, List<DeviceModel> devices, bool isOffline) {
     final untrustedCount = devices.where((d) => !d.isTrusted).length;
+    final activeCount = isOffline ? 0 : devices.where((d) => d.lastActivityStatus == 'Active').length;
     
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         _buildStatItem(
           context, 
-          'Devices', 
-          '${devices.length}', 
+          isOffline ? 'History' : 'Active', 
+          isOffline ? '${devices.length}' : '$activeCount', 
           Icons.devices_rounded, 
           Colors.blue,
           onTap: () {

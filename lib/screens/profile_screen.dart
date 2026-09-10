@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../core/providers.dart';
+import '../core/error_utils.dart';
 import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -76,7 +77,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Upload failed: $e'), backgroundColor: Colors.redAccent),
+            SnackBar(
+              content: Text(ErrorUtils.getFriendlyAuthErrorMessage(e)),
+              backgroundColor: Colors.redAccent,
+            ),
           );
         }
       } finally {
@@ -153,7 +157,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.redAccent),
+          SnackBar(
+            content: Text(ErrorUtils.getFriendlyAuthErrorMessage(e)),
+            backgroundColor: Colors.redAccent,
+          ),
         );
       }
     } finally {
